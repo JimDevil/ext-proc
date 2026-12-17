@@ -5,8 +5,10 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"os/signal"
 	"reflect"
 	"strings"
+	"syscall"
 
 	"github.com/gogf/gf/v2/encoding/gjson"
 	"github.com/gogf/gf/v2/errors/gerror"
@@ -83,6 +85,10 @@ func InitConfig(ctx context.Context) error {
 // target first; the callback then builds a complete next snapshot and lets the
 // chain swap it in. If the rebuild fails, the previously published snapshot
 // (and therefore the old chain) stays active.
+//
+// SIGHUP forces a re-read: file watchers can miss k8s ConfigMap updates
+// (atomic symlink swap replaces the watched inode) and have no meaning for
+// remote config sources, so the explicit signal is the operator fallback.
 func InitWatch(ctx context.Context) error {
 	if cfgLoader == nil {
 		return gerror.New("config loader is not initialized")
@@ -123,6 +129,23 @@ func InitWatch(ctx context.Context) error {
 	if err := cfgLoader.Watch(ctx, "app-watcher"); err != nil {
 		return gerror.Wrap(err, "start config watcher")
 	}
+
+	// SIGHUP: clear the adapter's parsed-content cache so the next read sees
+	// the file on disk, then run the normal Load -> OnChange -> ApplyReload
+	// path (identical generation is coalesced away). The goroutine lives for
+	// the whole process; this is the reload fallback, not a hot path.
+	hupCh := make(chan os.Signal, 1)
+	signal.Notify(hupCh, syscall.SIGHUP)
+	go func() {
+		for range hupCh {
+			logger.Info("SIGHUP received, forcing a config reload")
+			cfgAdapter.Clear()
+			if err := cfgLoader.Load(ctx); err != nil {
+				logger.Error("SIGHUP config reload failed; keeping the previous generation", slog.String("error", err.Error()))
+			}
+		}
+	}()
+
 	logger.Info("config watcher started")
 	return nil
 }

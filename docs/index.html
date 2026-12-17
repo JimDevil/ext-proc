@@ -292,6 +292,8 @@
         <li data-i18n="pl.m1l1"><b>JSON / multipart</b>：gjson 按需提取，不整包解析；multipart 表单字段同样支持</li>
         <li data-i18n="pl.m1l2"><b>provider/model 前缀拆分</b>：provider 注入独立头，body 模型名可选去前缀</li>
         <li data-i18n="pl.m1l3"><b>higress/auto 自动路由</b>：正则规则匹配最后一条 user 消息，未命中回落 defaultModel</li>
+        <li data-i18n="pl.m1l4"><b>X-SMG-Routing-Key</b>：enableRoutingKey 用 API Key + 原始请求体生成指纹，覆盖客户端传入的键</li>
+        <li data-i18n="pl.m1l5"><b>请求校验与 404 归一</b>：非法生成请求本地 400；模型不存在的 404 归一为 invalid_request_error（需 allow_mode_override）</li>
       </ul>
     </div>
     <div class="pcard">
@@ -330,6 +332,7 @@ make vendor <span class="tok-f">&amp;&amp;</span> make build
       <span class="tok-y">request_body_mode</span>: BUFFERED      <span class="tok-c"># 插件拿完整 JSON/multipart</span>
       <span class="tok-y">response_header_mode</span>: SEND
       <span class="tok-y">response_body_mode</span>: NONE
+    <span class="tok-y">allow_mode_override</span>: <span class="tok-k">true</span>      <span class="tok-c"># 允许 model-router 对 404 响应切换 BUFFERED</span>
     <span class="tok-y">message_timeout</span>: 2s
     <span class="tok-y">failure_mode_allow</span>: <span class="tok-k">false</span>          <span class="tok-c"># 鉴权/路由类插件建议 fail-closed</span></pre></div>
 
@@ -440,6 +443,8 @@ const I18N = {
     "pl.m1l1":"<b>JSON / multipart</b>：gjson 按需提取，不整包解析；multipart 表单字段同样支持",
     "pl.m1l2":"<b>provider/model 前缀拆分</b>：provider 注入独立头，body 模型名可选去前缀",
     "pl.m1l3":"<b>higress/auto 自动路由</b>：正则规则匹配最后一条 user 消息，未命中回落 defaultModel",
+    "pl.m1l4":"<b>X-SMG-Routing-Key</b>：enableRoutingKey 用 API Key + 原始请求体生成指纹，覆盖客户端传入的键",
+    "pl.m1l5":"<b>请求校验与 404 归一</b>：非法生成请求本地 400；模型不存在的 404 归一为 invalid_request_error（需 allow_mode_override）",
     "pl.m2tag":"可配置多来源提取",
     "pl.m2p":"把散落在各处的 API Key 归一到目标请求头，供后续插件与上游统一消费。",
     "pl.m2l1":"<b>多来源有序回退</b>：x-api-key 头 → Authorization: Bearer → query 参数",
@@ -499,6 +504,8 @@ const I18N = {
     "pl.m1l1":"<b>JSON / multipart</b>: on-demand gjson extraction, no full parse; multipart form fields supported too",
     "pl.m1l2":"<b>provider/model prefix split</b>: provider goes into its own header; the body model name can be de-prefixed",
     "pl.m1l3":"<b>higress/auto routing</b>: regex rules match the last user message; falls back to defaultModel",
+    "pl.m1l4":"<b>X-SMG-Routing-Key</b>: enableRoutingKey fingerprints the API key + original body and replaces any client-supplied key",
+    "pl.m1l5":"<b>Validation &amp; 404 normalization</b>: malformed generation requests get a local 400; model-not-found 404s become invalid_request_error (needs allow_mode_override)",
     "pl.m2tag":"configurable multi-source extraction",
     "pl.m2p":"Normalizes API keys scattered across sources into one target request header for downstream plugins and upstreams.",
     "pl.m2l1":"<b>Ordered fallback</b>: x-api-key header → Authorization: Bearer → query parameter",

@@ -13,3 +13,4 @@ log/
 
 # 测试覆盖率产物
 coverage.out
+.mimosa/

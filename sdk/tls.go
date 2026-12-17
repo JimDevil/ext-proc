@@ -187,9 +187,9 @@ func (r *tlsReloader) close() {
 	})
 }
 
-// isLoopbackBind reports whether bindAddress only accepts local connections.
+// IsLoopbackBind reports whether bindAddress only accepts local connections.
 // An empty address means all interfaces and is therefore not loopback.
-func isLoopbackBind(bindAddress string) bool {
+func IsLoopbackBind(bindAddress string) bool {
 	addr := strings.TrimSpace(bindAddress)
 	if addr == "" {
 		return false

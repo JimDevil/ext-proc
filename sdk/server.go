@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/pprof"
 	"os"
 	"os/signal"
 	"strconv"
@@ -15,10 +16,12 @@ import (
 
 	epb "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	hpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/keepalive"
 )
 
 // Serve assembles and runs the ext_proc service with a fresh metric set.
@@ -58,8 +61,12 @@ func ServeWithMetrics(serverOptions *ServerOptions, processor RequestProcessor, 
 		metrics = NewEmptyMetrics()
 	}
 	registry := prometheus.NewRegistry()
+	// Go runtime and process metrics (goroutines, GC, RSS, fds) are operator
+	// essentials for a data-plane service: register them alongside the
+	// extproc_* collectors.
 	metrics = metrics.Register(registry)
-	health := NewReadyHealthServer()
+	registry.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	health := NewReadyHealthServer(ReadinessServiceName)
 
 	// Metrics server: dedicated mux (not http.DefaultServeMux) so that Serve
 	// can be called more than once in a process without panicking. Bind the
@@ -87,6 +94,15 @@ func ServeWithMetrics(serverOptions *ServerOptions, processor RequestProcessor, 
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = w.Write([]byte("draining\n"))
 	})
+	// net/http/pprof registers on http.DefaultServeMux; wire the handlers onto
+	// the dedicated mux instead so Serve stays re-entrant.
+	if serverOptions.EnablePprof {
+		metricsMux.HandleFunc("/debug/pprof/", pprof.Index)
+		metricsMux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+		metricsMux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+		metricsMux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+		metricsMux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+	}
 	metricsAddr := net.JoinHostPort(serverOptions.MetricsBindAddress, strconv.Itoa(serverOptions.MetricsHTTPPort))
 	metricsServer := &http.Server{
 		Addr:              metricsAddr,
@@ -113,7 +129,7 @@ func ServeWithMetrics(serverOptions *ServerOptions, processor RequestProcessor, 
 	// cannot leave a listener behind. The stop function tears down the
 	// certificate reloader on every return path.
 	var tlsConfig *tls.Config
-	stopTLS := func() {}
+	var stopTLS func()
 	if serverOptions.TLS != nil {
 		tlsConfig, stopTLS, err = newTLSConfig(serverOptions.TLS, logger)
 		if err != nil {
@@ -130,7 +146,7 @@ func ServeWithMetrics(serverOptions *ServerOptions, processor RequestProcessor, 
 		logger.Error("Failed to listen", slog.String("addr", grpcAddr), slog.String("error", err.Error()))
 		return err
 	}
-	if tlsConfig == nil && !isLoopbackBind(serverOptions.BindAddress) {
+	if tlsConfig == nil && !IsLoopbackBind(serverOptions.BindAddress) {
 		logger.Warn("ext_proc gRPC is listening without TLS on a non-loopback address; use TLS for cross-pod deployments",
 			slog.String("addr", grpcAddr))
 	}
@@ -140,6 +156,23 @@ func ServeWithMetrics(serverOptions *ServerOptions, processor RequestProcessor, 
 		grpc.MaxRecvMsgSize(serverOptions.MaxRecvMsgSize),
 		grpc.MaxSendMsgSize(serverOptions.MaxSendMsgSize),
 	}
+	// Detect half-open connections (peer disappeared without RST) instead of
+	// leaving zombie streams that pin goroutines, memory and retired plugin
+	// generations until the process exits.
+	ka := serverOptions.KeepAlive
+	if ka == nil {
+		ka = NewDefaultKeepAlive()
+	}
+	sopts = append(sopts,
+		grpc.KeepaliveParams(keepalive.ServerParameters{
+			Time:    time.Duration(ka.TimeSeconds) * time.Second,
+			Timeout: time.Duration(ka.TimeoutSeconds) * time.Second,
+		}),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
+			MinTime:             time.Duration(ka.MinTimeSeconds) * time.Second,
+			PermitWithoutStream: ka.PermitWithoutStream,
+		}),
+	)
 	if tlsConfig != nil {
 		sopts = append(sopts, grpc.Creds(credentials.NewTLS(tlsConfig)))
 	}
@@ -158,6 +191,7 @@ func ServeWithMetrics(serverOptions *ServerOptions, processor RequestProcessor, 
 		options:   opts,
 		metrics:   metrics,
 		logger:    logger,
+		accessLog: serverOptions.AccessLog,
 	}
 	epb.RegisterExternalProcessorServer(s, extproc)
 	hpb.RegisterHealthServer(s, health)

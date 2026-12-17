@@ -59,6 +59,14 @@ func TestValidateRejectsInvalidConfig(t *testing.T) {
 			c.Server.TLS = TLSConfig{Enabled: true, CertFile: "cert.pem", KeyFile: "key.pem", MinVersion: "1.2", ReloadIntervalSeconds: -1}
 		}},
 		{"invalid chain policy", func(c *Config) { c.Chain.FailurePolicy = "sometimes" }},
+		{"non-loopback plaintext listener", func(c *Config) { c.Server.BindAddress = "0.0.0.0" }},
+		{"non-loopback listener with empty bind", func(c *Config) { c.Server.BindAddress = "" }},
+		{"keepalive zero time", func(c *Config) { c.Server.KeepAlive.TimeSeconds = 0 }},
+		{"keepalive zero min time", func(c *Config) { c.Server.KeepAlive.MinTimeSeconds = 0 }},
+		{"buffer memory ceiling", func(c *Config) {
+			c.Server.MaxRecvMsgSize = 128 << 20
+			c.Server.MaxConcurrentStreams = 1000
+		}},
 		{"empty plugin name", func(c *Config) {
 			c.Chain.Plugins = []plugin.PluginConfig{{Order: 10}}
 		}},
@@ -84,6 +92,28 @@ func TestValidateRejectsInvalidConfig(t *testing.T) {
 				t.Fatal("expected validation to fail")
 			}
 		})
+	}
+}
+
+// TestValidateAllowInsecure locks the fail-loud contract: a non-loopback
+// plaintext listener must be accepted explicitly, and the explicit acceptance
+// must pass validation.
+func TestValidateAllowInsecure(t *testing.T) {
+	t.Parallel()
+
+	cfg := validConfig()
+	cfg.Server.BindAddress = "0.0.0.0"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("non-loopback without TLS must fail validation")
+	}
+	cfg.Server.AllowInsecure = true
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("explicit allowInsecure must be accepted: %v", err)
+	}
+	// Loopback stays exempt from the requirement entirely.
+	loopback := validConfig()
+	if err := loopback.Validate(); err != nil {
+		t.Fatalf("loopback listener must not require TLS: %v", err)
 	}
 }
 

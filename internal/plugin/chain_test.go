@@ -72,6 +72,10 @@ func (f *fakeContext) RequestInfo() RequestInfo { return RequestInfo{} }
 
 func (f *fakeContext) ClearRouteCache() {}
 
+func (f *fakeContext) OverwriteResponseStatus(int32) error { return nil }
+
+func (f *fakeContext) BufferResponseBody() {}
+
 func (f *fakeContext) BeginPlugin() {
 	f.checkpoint = make(map[string]any, len(f.values))
 	for k, v := range f.values {
@@ -245,7 +249,7 @@ func TestPluginFailurePolicyOverride(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildRouteTable failed: %v", err)
 		}
-		return table.Compose("any.test", "/")
+		return table.Compose("any.test", "/", "")
 	}
 
 	cfg := ChainConfig{

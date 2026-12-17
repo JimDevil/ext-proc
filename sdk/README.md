@@ -23,7 +23,18 @@ import-path change.
 | **plugin metrics** | `Metrics.PluginDuration` and `Metrics.PluginFailures` are labeled by `plugin` and `phase`; `ServeWithMetrics` lets a processor's observer share the same registry. |
 | **trace context** | W3C `traceparent` is parsed into `RequestContext.TraceID`/`SpanID`, metadata logs and `plugin.Context.RequestInfo()`; malformed values are ignored and no exporter dependency is added. |
 | **TLS rotation** | `TLSOptions.ReloadIntervalSeconds` polls certificate/CA files and atomically swaps the material; failed reloads keep the previous configuration. |
-| **documented semantics** | Key constraints are explicit in comments: `ReplaceBody` vs `ReplaceBodyChunk` Content-Length behavior, no immediate response in trailer phases, per-phase mutation resets, etc. |
+| **keepalive** | gRPC server keepalive is on by default (`ServerOptions.KeepAlive`): idle connections are pinged so half-open peers (LB/NAT drops) release their streams instead of leaking goroutines and retired plugin generations. |
+| **access log** | One info-level, metadata-only line per finished stream (`request stream finished`): ids, method, query-free path, duration, short-circuit/cancel/error flags. Disable with `ServerOptions.AccessLog=false`. Raw headers, bodies and query strings are never logged. |
+| **route identity** | Envoy stream attributes (`request_attributes`) are flattened into `RequestContext.Attributes`; `xds.route_name` becomes `RequestContext.RouteName` for route-level plugin binding. |
+| **runtime metrics** | The registry also exposes the standard Go runtime (`go_*`) and process (`process_*`) collectors; `server.enablePprof` adds `/debug/pprof` to the metrics port. |
+| **documented semantics** | Key constraints are explicit in comments: `ReplaceBody` vs `ReplaceBodyChunk` Content-Length behavior, no immediate response in trailer phases (and `CancelRequest` fails loudly there), per-phase mutation resets, etc. |
+
+### API stability
+
+`ReplaceBodyChunk`/`ReplaceBody` are aliases with identical semantics today;
+`RemoveHeadersVariadic` and the JSON/YAML option loaders predate the
+in-tree refactor and are kept for compatibility. Expect their removal in the
+next minor release — new code should use the canonical names listed here.
 
 Still depends on `envoyproxy/go-control-plane` (generated ext_proc protocol
 types) and `google.golang.org/grpc` — protocol types follow the official Envoy
@@ -39,7 +50,7 @@ repository; we do not maintain generated code.
 | `server.go` | `Serve`: metrics port + gRPC service + three-step graceful drain |
 | `options.go` | `ServerOptions` / `ProcessingOptions` |
 | `metrics.go` | The `extproc_*` metric set |
-| `health.go` | gRPC health check (MarkReady / MarkUnready / Watch) |
+| `health.go` | gRPC health check with two views: the empty service (liveness) stays SERVING through a drain, `ext-proc` (readiness) follows MarkReady/MarkUnready; `Watch` per view |
 | `trace.go` | Strict W3C `traceparent` parsing |
 | `lifecycle.go` | Optional `StreamLifecycle` hooks for per-stream setup/teardown |
 

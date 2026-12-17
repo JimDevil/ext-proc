@@ -40,16 +40,37 @@ scraper.
 
 ## Metrics and alerts
 
-The HTTP port exposes `/metrics`, `/healthz` and `/readyz`. Plugin-level
-metrics are `extproc_plugin_duration_seconds{plugin,phase}` and
+The HTTP port exposes `/metrics`, `/healthz`, `/readyz` and (when
+`server.enablePprof` is on) `/debug/pprof`. Plugin-level metrics are
+`extproc_plugin_duration_seconds{plugin,phase}` and
 `extproc_plugin_failures_total{plugin,phase,policy}`; stream-level metrics
 include `extproc_streams_total`, `extproc_errored_streams_total`,
-`extproc_stream_duration_seconds` and `extproc_panic_recoveries_total`.
+`extproc_stream_duration_seconds` and `extproc_panic_recoveries_total`. The
+registry also carries the standard `go_*`/`process_*` collectors.
 
 Apply `prometheus-rules.yaml` (Prometheus Operator) and adjust the `job` label
 to match your scrape configuration. Import `grafana-dashboard.json` into
 Grafana and select the Prometheus datasource; the dashboard uses a `$job`
 variable defaulting to `ext-proc`.
+
+## Probes
+
+- **Liveness**: `grpc` on 50051 without a `service` field — the empty health
+  service stays SERVING while the process is up, so a graceful-shutdown drain
+  can never trigger a kubelet restart.
+- **Readiness**: `grpc` on 50051 with `service: ext-proc` — NOT_SERVING from
+  the moment SIGTERM starts draining. HTTP `/readyz` on the metrics port
+  mirrors it.
+- Set the Pod `terminationGracePeriodSeconds` above
+  `unreadyPropagationDelaySeconds + server.terminationGracePeriodSeconds`.
+
+## Hot reload
+
+Editing the mounted config rebuilds the plugin chain (only the `chain`
+section is reloadable). After a ConfigMap change, verify the `config reloaded`
+log line; k8s symlink-swap updates occasionally miss the file watcher — send
+`SIGHUP` (forces a re-read) or restart the Pod. The full playbook, including
+failure modes and memory sizing, lives in [`docs/runbook.md`](../../docs/runbook.md).
 
 ## TLS files
 

@@ -232,7 +232,7 @@ func (p *ChainProcessor) ProcessRequestHeaders(rc *extproc.RequestContext, heade
 			return gerror.Wrap(err, "failed to pin the plugin generation")
 		}
 	}
-	chain := ref.table.Compose(rc.Authority, rc.Path)
+	chain := ref.table.Compose(rc.Authority, rc.Path, rc.RouteName)
 	if err := rc.SetValue(chainStateKey, chain); err != nil {
 		return gerror.Wrap(err, "failed to store the resolved chain")
 	}
@@ -380,10 +380,17 @@ func (s *streamContext) RequestInfo() plugin.RequestInfo {
 		RequestID: s.rc.RequestID,
 		TraceID:   s.rc.TraceID,
 		SpanID:    s.rc.SpanID,
+		RouteName: s.rc.RouteName,
 	}
 }
 
 func (s *streamContext) ClearRouteCache() { s.rc.ClearRouteCache() }
+
+func (s *streamContext) OverwriteResponseStatus(status int32) error {
+	return s.rc.OverwriteResponseStatus(status)
+}
+
+func (s *streamContext) BufferResponseBody() { s.rc.BufferResponseBody() }
 
 func (s *streamContext) BeginPlugin() {
 	s.checkpoint = s.rc.SnapshotPhase()

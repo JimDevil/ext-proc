@@ -1,0 +1,23 @@
+# golangci-lint configuration (v1 schema, pinned to v1.64.x in CI).
+# The standard set mirrors go vet plus errcheck/staticcheck/unused; the
+# repo's own Makefile gate (gofmt + vet) covers formatting.
+run:
+  timeout: 10m
+
+linters:
+  disable-all: true
+  enable:
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+    - misspell
+
+issues:
+  # Test files use `_ = err` style freely; correctness there is covered by
+  # the assertions themselves.
+  exclude-rules:
+    - path: _test\.go
+      linters:
+        - errcheck

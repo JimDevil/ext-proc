@@ -18,8 +18,8 @@ import (
 
 	// Plugin self-registration: append an anonymous import here when adding a
 	// new plugin.
-	_ "github.com/JimDevil/ext-proc/internal/plugins/apikeyextract"
-	_ "github.com/JimDevil/ext-proc/internal/plugins/modelrouter"
+	_ "github.com/JimDevil/ext-proc/internal/plugins/apikey-extract"
+	_ "github.com/JimDevil/ext-proc/internal/plugins/model-router"
 )
 
 // Build metadata, injected with -ldflags at release time.

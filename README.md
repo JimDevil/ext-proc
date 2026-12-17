@@ -38,8 +38,8 @@ One stream per request · one goroutine per stream · an `ImmediateResponse` sho
 - **Standard plugin API** — six phase callbacks + `BasePlugin` defaults + self-registration in `init()`: one package, five steps, zero coupling.
 - **Hot reload** — GoFrame gcfg watches `config.yaml` and rebuilds the chain atomically; in-flight requests keep the old chain, and the retired generation is closed after its last stream. Zero restarts.
 - **Two-layer failure policy** — chain-level `fail_open` / `fail_closed` mirrors Envoy's `failure_mode_allow`, and each plugin can override it (`plugins[].failurePolicy`): auth plugins fail-closed while routing helpers fail-open, in the same chain. `fail_open` skips are logged; panics and partial mutations are rolled back per plugin.
-- **Observability** — Prometheus metrics (streams, phase errors, duration histograms with classic buckets, and per-plugin `plugin`/`phase` latency + failures), gRPC/HTTP health checks, and metadata-only structured slog logging. Raw headers and bodies are never logged. Metric catalog: [`docs/metrics.md`](docs/metrics.md). Grafana dashboard: [`manifest/deploy/grafana-dashboard.json`](manifest/deploy/grafana-dashboard.json).
-- **Production engineering** — three-step graceful drain (unready → propagation delay → bounded stop); gRPC flow control delegated to Envoy backpressure; **panic recovery** — a plugin or processor panic only affects the current stream, is rolled back per policy, and is counted by `extproc_panic_recoveries_total`.
+- **Observability** — Prometheus metrics (streams, phase errors, duration histograms with classic buckets, per-plugin `plugin`/`phase` latency + failures, plus the standard Go/process collectors), gRPC/HTTP health checks, one metadata-only access-log line per stream, and optional `/debug/pprof` on the metrics port. Raw headers and bodies are never logged. Metric catalog: [`docs/metrics.md`](docs/metrics.md). Grafana dashboard: [`manifest/deploy/grafana-dashboard.json`](manifest/deploy/grafana-dashboard.json).
+- **Production engineering** — three-step graceful drain (unready → propagation delay → bounded stop); gRPC server keepalive detects half-open peers (LB/NAT drops) instead of leaking zombie streams; **panic recovery** — a plugin or processor panic only affects the current stream, is rolled back per policy, and is counted by `extproc_panic_recoveries_total`.
 
 ## Production surface
 
@@ -48,16 +48,16 @@ One stream per request · one goroutine per stream · an `ImmediateResponse` sho
 | Data path | One gRPC stream per request, six phase callbacks, BUFFERED/STREAMED guards, configurable gRPC message limits, bounded body handling |
 | Failure semantics | Per-plugin `fail_open` / `fail_closed`, panic recovery at the plugin boundary, mutation + request-state rollback, `ImmediateResponse` for unconditional rejection |
 | Lifecycle | Transactional config reload (build → validate → atomic swap), per-stream generation pinning, old generation `Close` after the last stream, idempotent plugin shutdown |
-| Security | Header name/value validation, Envoy-protected header rejection, credential-free metadata logs, TLS/mTLS, certificate/CA hot reload, NetworkPolicy examples |
-| Observability | Stream/phase/plugin Prometheus metrics, classic histograms (stream duration also native), W3C `traceparent` propagation, metadata-only logs, `/healthz` `/readyz`, gRPC health Watch, Grafana dashboard |
-| Delivery | Vendored offline builds, multi-arch scratch image, version/commit labels, Docker healthcheck, CI (build/vet/race ×2), Envoy e2e and k6 load test |
+| Security | Header name/value validation, Envoy-protected header rejection, credential-free metadata logs, TLS/mTLS, plaintext non-loopback listeners refused unless explicitly accepted (`allowInsecure`), certificate/CA hot reload, NetworkPolicy examples |
+| Observability | Stream/phase/plugin Prometheus metrics, classic histograms (stream duration also native), Go runtime + process collectors, W3C `traceparent` propagation, per-stream access log, metadata-only logs, `/healthz` `/readyz`, optional `/debug/pprof`, two-view gRPC health, Grafana dashboard |
+| Delivery | Vendored offline builds, multi-arch scratch image, version/commit labels, Docker healthcheck, CI (build/vet/fmt/race ×2/golangci-lint/govulncheck), fuzz targets for the parsers, Envoy e2e and k6 load test |
 
 ## Operational endpoints
 
 | Endpoint | Purpose |
 |---|---|
 | gRPC `:50051` | `envoy.service.ext_proc.v3.ExternalProcessor` |
-| gRPC health | `grpc.health.v1.Health/Check` and `Watch`; flips to NOT_SERVING during drain |
+| gRPC health | `grpc.health.v1.Health/Check` and `Watch`, two views: the empty service (liveness) always SERVING while the process runs, `ext-proc` (readiness) flips to NOT_SERVING during drain |
 | HTTP `:19090/metrics` | Prometheus metrics (default port; configurable) |
 | HTTP `:19090/healthz` | Liveness; 200 while the process runs |
 | HTTP `:19090/readyz` | Readiness; 503 after SIGTERM starts draining |
@@ -72,6 +72,9 @@ Extracts the model name from the request body and injects a routing header — t
 - **JSON / multipart**: on-demand extraction with gjson, no full parse; multipart form fields supported too
 - **`provider/model` prefix split**: the provider goes into its own header; the body model name can be de-prefixed (`keepOriginalModelName`)
 - **`higress/auto` routing**: regex rules match the last user message; falls back to `defaultModel`
+- **Generation request validation**: `/v1/chat/completions`, `/v1/messages`, and `/v1/responses` reject a non-object body or an empty/non-string model locally with the protocol's `invalid_request_error` envelope
+- **`X-SMG-Routing-Key`** (`enableRoutingKey`): replaces any client-supplied key with a SHA-256 fingerprint of the API key and the original body, keeping scheduler locality without trusting the client
+- **Model-not-found normalization**: a bounded JSON 404 whose error is `model_not_found` / `not_found_error` is rewritten to a 400 `invalid_request_error` (requires `allow_mode_override: true` in the Envoy filter config; without it the response passes through untouched)
 
 ### `apikey-extract`
 
@@ -94,6 +97,8 @@ plugins:
   - domain: ["api.example.com"]
     pathPrefix: /v1/chat
     config: { modelToHeader: x-model-chat }        # deep-merged over the global config
+  - ingress: ["default/llm-ingress"]               # route-level binding (see below)
+    config: { modelToHeader: x-model-chat }
   - domain: ["*.internal.corp"]
     disable: true                                  # plugin off for this domain
 - name: apikey-extract
@@ -104,6 +109,7 @@ plugins:
 ```
 
 - `domain` supports exact names, `*.wildcard`, or `*` (the port is stripped before matching); `pathPrefix` is a prefix match — a rule matches when **all** configured dimensions match.
+- **`ingress` binds a rule to a route** (the higress WasmPlugin `matchRules.ingress` model): the value is the Envoy route name — for Higress-managed ingress routes `<namespace>/<ingress-name>`. It requires the Envoy ext_proc filter to forward the identity via `request_attributes: [xds.route_name]` (included in [`manifest/envoyfilter-demo.yaml`](manifest/envoyfilter-demo.yaml)); when the identity is unknown the dimension never matches and the global config applies. See [`docs/runbook.md`](docs/runbook.md) for how to find a route's name.
 - Rule `config` deep-merges over the plugin's global config; `disable: true` switches the plugin off for the matched routes (other plugins unaffected).
 - Each plugin's variants are pre-built at config load (one instance per rule) and the whole table is swapped atomically on hot reload — in-flight requests finish on the old table, new requests immediately use the matched variants.
 
@@ -133,9 +139,14 @@ http_filters:
       request_body_mode: BUFFERED      # plugins receive the complete JSON/multipart
       response_header_mode: SEND
       response_body_mode: NONE
+    # Required for the model-router's 404 -> 400 model-not-found rewrite: the
+    # plugin asks for BUFFERED response bodies per response via mode_override.
+    allow_mode_override: true
     message_timeout: 2s
     failure_mode_allow: false          # auth/routing plugins want fail-closed
 ```
+
+`allow_mode_override` only takes effect when the override is returned in a header-phase response (the plugin does this), and is ignored for requests using `send_body_without_waiting_for_header_response`. Response bodies without a bounded `content-length` (chunked / streamed) are deliberately not buffered.
 
 ```shell
 # 2. Send a request and watch the injected headers
@@ -266,7 +277,8 @@ Measured end to end on a single-node k8s with a Higress 2.2.4 gateway and a stre
 ## Notes
 
 - **Failure policy**: `fail_closed` returns a gRPC error; Envoy still makes the final call via `failure_mode_allow`. If a request must be rejected regardless of Envoy's policy (for example authentication), use `CancelRequest` to send an immediate local reply, as `apikey-extract` does in required mode.
-- **Hot reload**: only the `chain` section is hot-reloadable. A new generation is fully built and validated before it is published; a failed rebuild keeps the previous chain and config. Changes to `app`, `logger` or `server` require a restart. The retired generation is closed after its last in-flight stream, so plugins may own connections/caches as long as `Close` releases them idempotently. Caveat: gcfg watches the file inode; Kubernetes ConfigMap updates via symlink rename may not fire a watch event, so restart the pod after a ConfigMap change or edit the mounted file in place.
+- **Hot reload**: only the `chain` section is hot-reloadable. A new generation is fully built and validated before it is published; a failed rebuild keeps the previous chain and config. Changes to `app`, `logger` or `server` require a restart. The retired generation is closed after its last in-flight stream, so plugins may own connections/caches as long as `Close` releases them idempotently. Caveat: gcfg watches the file inode; Kubernetes ConfigMap updates via symlink rename may not fire a watch event — verify with the `config reloaded` log line and fall back to `SIGHUP` (forces a re-read) or a pod restart. See [`docs/runbook.md`](docs/runbook.md).
+- **Plaintext listeners**: a non-loopback `bindAddress` with TLS disabled fails startup unless `server.allowInsecure: true` accepts it explicitly (a warning is logged either way). Sidecar profiles on `127.0.0.1` are unaffected.
 - **Envoy-protected headers**: `:method`, `:authority`, `host` and `x-envoy-*` cannot be rewritten; the SDK rejects those mutations early with a clear error.
 - **Content-Length**: the SDK leaves it to Envoy when a plugin mutates the body. `ReplaceBody` replaces the body bytes only; plugins should not write `content-length` themselves.
 - **Large bodies**: `server.maxRecvMsgSize` / `maxSendMsgSize` must be at least as large as the bodies Envoy buffers. Under `BUFFERED` a single message carries the whole body; under `STREAMED` the sample plugins detect partial chunks and skip them instead of rewriting an incomplete document.

@@ -9,6 +9,8 @@ import (
 	extproc "github.com/JimDevil/ext-proc/sdk"
 	gfjson "github.com/gogf/gf/v2/encoding/gjson"
 	"github.com/gogf/gf/v2/errors/gerror"
+
+	"github.com/JimDevil/ext-proc/internal/plugin"
 )
 
 const (
@@ -138,6 +140,15 @@ func parseConfig(cfg *gfjson.Json, logger *slog.Logger) (*Config, error) {
 			}
 		}
 	}
+
+	plugin.WarnUnknownConfigFields(cfg, logger, "apikey-extract", plugin.ConfigSchema{
+		"sources":       []plugin.ConfigSchema{{"type": nil, "name": nil, "bearer": nil}},
+		"targetHeader":  nil,
+		"stripSource":   nil,
+		"required":      nil,
+		"rejectStatus":  nil,
+		"rejectMessage": nil,
+	})
 
 	return c, nil
 }

@@ -93,7 +93,7 @@ func TestRouteTableCompose(t *testing.T) {
 		{"other.com", "/", []string{"rt-cap", "rt-sw", "rt-open"}},
 	}
 	for _, tt := range tests {
-		got := table.Compose(tt.authority, tt.path)
+		got := table.Compose(tt.authority, tt.path, "")
 		if names := got.Names(); !equalNames(names, tt.want) {
 			t.Fatalf("Compose(%q, %q) composition mismatch: got %v, want %v", tt.authority, tt.path, names, tt.want)
 		}
@@ -136,7 +136,7 @@ func TestRouteTableFallbackIsGlobal(t *testing.T) {
 	}
 	// nil tree: the plugin is built from a nil config node and every request
 	// composes the same single-plugin chain.
-	chain := table.Compose("anything.test", "/x")
+	chain := table.Compose("anything.test", "/x", "")
 	if names := chain.Names(); len(names) != 1 || names[0] != "rt-fallback" {
 		t.Fatalf("composition mismatch: %v", names)
 	}
@@ -181,8 +181,100 @@ func TestRouteTableSortsByOrder(t *testing.T) {
 	if names := table.Names(); !equalNames(names, want) {
 		t.Fatalf("slot order mismatch: got %v, want %v", names, want)
 	}
-	if names := table.Compose("any.test", "/x").Names(); !equalNames(names, want) {
+	if names := table.Compose("any.test", "/x", "").Names(); !equalNames(names, want) {
 		t.Fatalf("composed chain order mismatch: got %v, want %v", names, want)
+	}
+}
+
+func TestIngressMatches(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		routeName string
+		ingress   []string
+		want      bool
+	}{
+		{"default/llm", []string{"default/llm"}, true},
+		{"default/llm", []string{"other/a", "default/llm"}, true},
+		{"default/llm", []string{"default/other"}, false},
+		{"default/llm", []string{"default/llm "}, false}, // no trimming: config should be exact
+		{"", []string{"default/llm"}, false},             // unknown route identity never matches
+		{"default/llm", nil, false},
+	}
+	for _, tt := range tests {
+		if got := ingressMatches(tt.routeName, tt.ingress); got != tt.want {
+			t.Fatalf("ingressMatches(%q, %v) = %v, want %v", tt.routeName, tt.ingress, got, tt.want)
+		}
+	}
+}
+
+// TestRouteTableComposeByIngress verifies the route-level binding: a rule with
+// an ingress dimension only applies when the route identity matches, and it
+// combines with the other dimensions (AND semantics).
+func TestRouteTableComposeByIngress(t *testing.T) {
+	t.Parallel()
+
+	var got []string
+	registerTestPlugin(t, "rt-ingress", func() Plugin { return &capturePlugin{name: "rt-ingress", got: &got} })
+
+	tree := gjson.New(map[string]any{
+		"chain": map[string]any{
+			"plugins": []any{
+				map[string]any{
+					"name": "rt-ingress", "enabled": true, "order": 10,
+					"config":     map[string]any{"variant": "global"},
+					"matchRules": []any{map[string]any{"ingress": []string{"default/llm"}, "config": map[string]any{"variant": "ingress"}}},
+				},
+			},
+		},
+	})
+	cfg := ChainConfig{
+		Plugins: []PluginConfig{{
+			Name: "rt-ingress", Enabled: boolPtr(true), Order: 10,
+			MatchRules: []MatchRule{{Ingress: []string{"default/llm"}}},
+		}},
+	}
+	table, err := BuildRouteTable(cfg, tree, testLogger)
+	if err != nil {
+		t.Fatalf("BuildRouteTable failed: %v", err)
+	}
+
+	if chain := table.Compose("api.test", "/v1/chat", "default/llm"); len(chain.Names()) != 1 {
+		t.Fatal("matching route identity must activate the rule variant")
+	}
+	if chain := table.Compose("api.test", "/v1/chat", "other/route"); len(chain.Names()) != 1 {
+		t.Fatal("non-matching route identity must fall back to the global instance")
+	}
+	// Unknown identity (Envoy did not forward xds.route_name): the rule must
+	// not fire, the global instance stays.
+	if chain := table.Compose("api.test", "/v1/chat", ""); len(chain.Names()) != 1 {
+		t.Fatal("empty route identity must fall back to the global instance")
+	}
+	// Instance build order proves both variants exist: global first, then the
+	// rule variant with the same config node shape.
+	if len(got) != 2 || got[0] != `{"variant":"global"}` || got[1] != `{"variant":"ingress"}` {
+		t.Fatalf("variant config mismatch: %v", got)
+	}
+}
+
+// TestBuildRouteTableRawNameGuard verifies that a raw tree whose positional
+// plugin entry does not match the typed config name fails the build instead of
+// silently handing one plugin's config to another.
+func TestBuildRouteTableRawNameGuard(t *testing.T) {
+	t.Parallel()
+
+	registerTestPlugin(t, "rt-guard", func() Plugin { return &capturePlugin{name: "rt-guard", got: nil} })
+	tree := gjson.New(map[string]any{
+		"chain": map[string]any{
+			"plugins": []any{
+				map[string]any{"name": "a-different-plugin"},
+			},
+		},
+	})
+	cfg := ChainConfig{Plugins: []PluginConfig{{Name: "rt-guard", Enabled: boolPtr(true), Order: 10}}}
+	_, err := BuildRouteTable(cfg, tree, testLogger)
+	if err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("positional raw/typed mismatch must fail the build: %v", err)
 	}
 }
 

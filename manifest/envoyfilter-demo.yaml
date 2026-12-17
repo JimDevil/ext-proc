@@ -71,6 +71,14 @@ spec:
               request_body_mode: BUFFERED
               response_header_mode: SEND
               response_body_mode: NONE
+            # Forward the matched Envoy route name to ext-proc. Higress names
+            # ingress routes "<namespace>/<ingress-name>", which is the identity
+            # the plugins' matchRules.ingress dimension binds by.
+            request_attributes:
+              - xds.route_name
+            # Lets model-router buffer a bounded 404 response per response (via
+            # mode_override) and normalize model-not-found errors to 400.
+            allow_mode_override: true
             message_timeout: 2s
             failure_mode_allow: false
             status_on_error:

@@ -29,6 +29,11 @@ type Metrics struct {
 	BodyBytesReceived     prometheus.Counter
 	BodyBytesReturned     prometheus.Counter
 	ResponseSendErrors    prometheus.Counter
+	// BufferResponseBodyRequests counts streams where the processor asked
+	// Envoy to buffer the response body via mode_override (to compare against
+	// rewrites that actually happened — Envoy silently ignores mode_override
+	// when allow_mode_override is not set in the filter config).
+	BufferResponseBodyRequests prometheus.Counter
 	// PluginDuration is the per-plugin, per-phase execution latency.
 	PluginDuration *prometheus.HistogramVec
 	// PluginFailures counts plugin errors and panics. policy is fail_open or
@@ -148,6 +153,12 @@ func NewEmptyMetrics() *Metrics {
 			prometheus.CounterOpts{
 				Name: "extproc_response_send_errors_total",
 				Help: "Total number of response send errors.",
+			},
+		),
+		BufferResponseBodyRequests: prometheus.NewCounter(
+			prometheus.CounterOpts{
+				Name: "extproc_buffer_response_body_requests_total",
+				Help: "Total number of streams that requested response-body buffering via mode_override.",
 			},
 		),
 		PluginDuration: prometheus.NewHistogramVec(

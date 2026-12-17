@@ -5,6 +5,8 @@ package server
 import (
 	"context"
 	"log/slog"
+	"net"
+	"strconv"
 
 	extproc "github.com/JimDevil/ext-proc/sdk"
 	"github.com/gogf/gf/v2/errors/gerror"
@@ -26,6 +28,18 @@ func serverOptionsFromConfig(s config.ServerConfig) *extproc.ServerOptions {
 	opts.MaxSendMsgSize = s.MaxSendMsgSize
 	opts.UnreadyPropagationDelaySeconds = s.UnreadyPropagationDelaySeconds
 	opts.TerminationGracePeriodSeconds = s.TerminationGracePeriodSeconds
+	if s.AccessLog != nil {
+		opts.AccessLog = *s.AccessLog
+	}
+	opts.EnablePprof = s.EnablePprof
+	if s.KeepAlive != nil {
+		opts.KeepAlive = &extproc.KeepAliveOptions{
+			TimeSeconds:         s.KeepAlive.TimeSeconds,
+			TimeoutSeconds:      s.KeepAlive.TimeoutSeconds,
+			MinTimeSeconds:      s.KeepAlive.MinTimeSeconds,
+			PermitWithoutStream: s.KeepAlive.PermitWithoutStream == nil || *s.KeepAlive.PermitWithoutStream,
+		}
+	}
 	if s.TLS.Enabled {
 		opts.TLS = &extproc.TLSOptions{
 			CertFile:              s.TLS.CertFile,
@@ -54,6 +68,20 @@ func Run(ctx context.Context) error {
 
 	s := snap.Cfg.Server
 	opts := serverOptionsFromConfig(s)
+
+	// Operational warnings for configs the validator deliberately allows:
+	// explicit allowInsecure and buffer-memory ceilings in the grey zone.
+	if !s.TLS.Enabled && s.AllowInsecure && !extproc.IsLoopbackBind(s.BindAddress) {
+		snap.Log.Warn("ext_proc gRPC is listening without TLS on a non-loopback address (allowed by server.allowInsecure); request credentials are sent unencrypted — production must enable TLS or restrict the listener",
+			slog.String("addr", net.JoinHostPort(s.BindAddress, strconv.Itoa(s.ExtProcPort))))
+	}
+	const sizingWarnBytes = 2 << 30
+	if worstCase := uint64(s.MaxRecvMsgSize) * uint64(s.MaxConcurrentStreams); worstCase > sizingWarnBytes {
+		snap.Log.Warn("worst-case buffered body memory (maxRecvMsgSize x maxConcurrentStreams) exceeds 2 GiB; size the container memory limit for every stream holding a full body at once",
+			slog.Int64("worstCaseBytes", int64(worstCase)),
+			slog.Int("maxRecvMsgSize", s.MaxRecvMsgSize),
+			slog.Uint64("maxConcurrentStreams", uint64(s.MaxConcurrentStreams)))
+	}
 
 	snap.Log.Info("starting ext_proc service",
 		slog.String("bindAddress", s.BindAddress),

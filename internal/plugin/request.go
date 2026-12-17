@@ -12,4 +12,10 @@ type RequestInfo struct {
 	RequestID string
 	TraceID   string
 	SpanID    string
+	// RouteName is the matched Envoy route name (attribute xds.route_name,
+	// sent when the ext_proc filter lists it under request_attributes). For
+	// Higress-managed ingress routes the format is "<namespace>/<ingress-name>",
+	// the same identity higress WasmPlugin matchRules bind by. Empty when the
+	// Envoy side does not forward the attribute.
+	RouteName string
 }

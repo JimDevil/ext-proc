@@ -28,8 +28,13 @@ spec:
           readinessProbe:
             grpc:
               port: 50051
+              # The named readiness service follows the runtime state and goes
+              # NOT_SERVING during graceful-shutdown drain.
+              service: ext-proc
             initialDelaySeconds: 2
             periodSeconds: 5
+          # Liveness probes without a service field always see SERVING while
+          # the process is up, so a drain can never trigger a restart.
           livenessProbe:
             grpc:
               port: 50051

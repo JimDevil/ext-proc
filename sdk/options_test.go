@@ -63,7 +63,7 @@ func TestIsLoopbackBind(t *testing.T) {
 		"localhost": true,
 	}
 	for addr, want := range tests {
-		if got := isLoopbackBind(addr); got != want {
+		if got := IsLoopbackBind(addr); got != want {
 			t.Fatalf("isLoopbackBind(%q) = %v, want %v", addr, got, want)
 		}
 	}

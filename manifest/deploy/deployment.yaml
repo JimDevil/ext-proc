@@ -18,7 +18,8 @@ data:
     server:
       # Cross-pod: bind all interfaces, restrict access with NetworkPolicy and
       # enable TLS (set enabled true, mount the certificate Secret, and add
-      # clientCAFile for mTLS).
+      # clientCAFile for mTLS). allowInsecure explicitly accepts the
+      # unencrypted demo listener; production must enable TLS instead.
       bindAddress: 0.0.0.0
       metricsBindAddress: 0.0.0.0
       extProcPort: 50051
@@ -26,6 +27,7 @@ data:
       maxConcurrentStreams: 1000
       maxRecvMsgSize: 16777216
       maxSendMsgSize: 16777216
+      accessLog: true
       tls:
         enabled: false
         certFile: ""
@@ -34,6 +36,7 @@ data:
         minVersion: "1.2"
         # Poll certificate files for rotation without a restart.
         reloadIntervalSeconds: 0
+      allowInsecure: true
       unreadyPropagationDelaySeconds: 5
       terminationGracePeriodSeconds: 15
     chain:
@@ -50,6 +53,7 @@ data:
               - /completions
               - /embeddings
               - /messages
+            enableRoutingKey: false
         - name: apikey-extract
           enabled: true
           order: 20
@@ -123,9 +127,14 @@ spec:
           readinessProbe:
             grpc:
               port: 50051
+              # The named readiness service follows the runtime state and goes
+              # NOT_SERVING during graceful-shutdown drain.
+              service: ext-proc
             initialDelaySeconds: 2
             periodSeconds: 5
             timeoutSeconds: 2
+          # Liveness probes without a service field always see SERVING while
+          # the process is up, so a drain can never trigger a restart.
           livenessProbe:
             grpc:
               port: 50051
@@ -140,6 +149,11 @@ spec:
             limits:
               cpu: "1"
               memory: 1Gi
+            # Sizing: worst-case buffered body memory is maxRecvMsgSize (16 MiB)
+            # x maxConcurrentStreams (1000) ≈ 16 GiB. The 1 GiB limit here only
+            # fits a small fraction of streams carrying full 16 MiB bodies at
+            # once — raise the limit or lower maxConcurrentStreams until the
+            # product fits (startup logs a warning past 2 GiB).
           volumeMounts:
             - name: config
               mountPath: /app/manifest/config

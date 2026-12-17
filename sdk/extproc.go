@@ -12,7 +12,14 @@ import (
 	"google.golang.org/grpc/status"
 
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
+	"google.golang.org/protobuf/types/known/structpb"
 )
+
+// routeNameAttribute is the Envoy stream attribute holding the matched route
+// name (xds.route_name). The ext_proc filter only sends it when the EnvoyFilter
+// lists it under request_attributes; for Higress-managed ingress routes the
+// value is "<namespace>/<ingress-name>".
+const routeNameAttribute = "xds.route_name"
 
 // RequestProcessor is the core interface implemented by plugins/processors:
 // six phase callbacks + error handling + lifecycle. GenericExtProcServer owns
@@ -53,6 +60,7 @@ type GenericExtProcServer struct {
 	options   *ProcessingOptions
 	metrics   *Metrics
 	logger    *slog.Logger
+	accessLog bool
 }
 
 func (s *GenericExtProcServer) Close(gracePeriodSeconds int32) error {
@@ -83,6 +91,11 @@ func (s *GenericExtProcServer) Process(srv extprocv3.ExternalProcessor_ProcessSe
 	// A stream is counted as errored at most once; PhaseErrors carries the
 	// per-phase detail.
 	errored := false
+	// Access-log capture: a stream is either short-circuited with a local
+	// reply (status recorded), canceled by Envoy, or errored.
+	canceled := false
+	shortCircuited := false
+	shortCircuitStatus := 0
 
 	s.metrics.TotalStreams.Inc()
 
@@ -98,6 +111,24 @@ func (s *GenericExtProcServer) Process(srv extprocv3.ExternalProcessor_ProcessSe
 	defer func() {
 		dur := time.Since(ss).Seconds()
 		s.metrics.StreamDurationSeconds.Observe(float64(dur))
+		if rc.ModeOverrideRequested() {
+			s.metrics.BufferResponseBodyRequests.Inc()
+		}
+		if s.accessLog && s.logger != nil {
+			// Metadata only: raw headers/bodies and query strings never reach
+			// the log (Path is query-stripped; ids/flags are safe).
+			s.logger.Info("request stream finished",
+				slog.String("requestId", rc.RequestID),
+				slog.String("traceId", rc.TraceID),
+				slog.String("authority", rc.Authority),
+				slog.String("method", rc.Method),
+				slog.String("path", rc.Path),
+				slog.Duration("duration", time.Since(ss)),
+				slog.Bool("shortCircuited", shortCircuited),
+				slog.Int("shortCircuitStatus", shortCircuitStatus),
+				slog.Bool("canceled", canceled),
+				slog.Bool("errored", errored))
+		}
 	}()
 
 	for {
@@ -116,6 +147,7 @@ func (s *GenericExtProcServer) Process(srv extprocv3.ExternalProcessor_ProcessSe
 		if err != nil {
 			if status.Code(err) == codes.Canceled {
 				// Client cancellation is a normal path — not an error.
+				canceled = true
 				s.logger.Debug("Processing stream cancelled", slog.String("error", err.Error()))
 				return nil
 			}
@@ -145,6 +177,12 @@ func (s *GenericExtProcServer) Process(srv extprocv3.ExternalProcessor_ProcessSe
 			s.notifyError(rc, phase, err)
 			if s.options.AbortOnProcessorFailure {
 				return status.Errorf(codes.Unknown, "processor failed and abort requested: %v", err)
+			}
+		}
+		if resp != nil {
+			if ir := resp.GetImmediateResponse(); ir != nil {
+				shortCircuited = true
+				shortCircuitStatus = int(ir.GetStatus().GetCode())
 			}
 		}
 		if resp == nil {
@@ -202,6 +240,44 @@ func (s *GenericExtProcServer) notifyError(rc *RequestContext, phase int, err er
 	s.processor.ErrorHandler(rc, phase, err)
 }
 
+// setAttributes flattens the attributes Envoy attached to the request (each
+// value is a Struct; scalar attributes are wrapped as {"value": ...}) into the
+// request context and derives the route identity used for route-level plugin
+// binding. Non-string or non-scalar attributes are skipped.
+func (rc *RequestContext) setAttributes(attrs map[string]*structpb.Struct) {
+	if len(attrs) == 0 {
+		return
+	}
+	rc.Attributes = make(map[string]string, len(attrs))
+	for name, st := range attrs {
+		if v, ok := flattenAttribute(st); ok {
+			rc.Attributes[name] = v
+		}
+	}
+	rc.RouteName = rc.Attributes[routeNameAttribute]
+}
+
+func flattenAttribute(st *structpb.Struct) (string, bool) {
+	if st == nil {
+		return "", false
+	}
+	if v, ok := st.Fields["value"]; ok {
+		if s := v.GetStringValue(); s != "" {
+			return s, true
+		}
+		return "", false
+	}
+	// Defensive fallback for producers that send an unwrapped single field.
+	if len(st.Fields) == 1 {
+		for _, v := range st.Fields {
+			if s := v.GetStringValue(); s != "" {
+				return s, true
+			}
+		}
+	}
+	return "", false
+}
+
 // logPhase emits metadata-only debug logging for a phase. Raw headers and
 // bodies are deliberately never logged: they can contain Authorization values,
 // API keys, cookies and user payloads, and debug logs are often shipped to a
@@ -254,6 +330,7 @@ func (s *GenericExtProcServer) processPhase(procReq *extprocv3.ProcessingRequest
 			return nil, phase, err
 		}
 		rc.EndOfStream = h.EndOfStream
+		rc.setAttributes(procReq.GetAttributes())
 
 		err = processor.ProcessRequestHeaders(rc, rc.AllHeaders) //nolint:errcheck,staticcheck
 		dur = time.Since(ps)
@@ -314,10 +391,11 @@ func (s *GenericExtProcServer) processPhase(procReq *extprocv3.ProcessingRequest
 		rc.Duration += dur
 
 		if s.options.UpdateExtProcHeader {
-			rc.AppendHeader("x-extproc-names", HeaderValue{RawValue: []byte(s.name)})
+			// Constant header names and values: the mutation cannot fail.
+			_ = rc.AppendHeader("x-extproc-names", HeaderValue{RawValue: []byte(s.name)})
 		}
 		if rc.EndOfStream && s.options.UpdateDurationHeader {
-			rc.AppendHeader("x-extproc-duration-ns", HeaderValue{RawValue: []byte(strconv.FormatInt(rc.Duration.Nanoseconds(), 10))})
+			_ = rc.AppendHeader("x-extproc-duration-ns", HeaderValue{RawValue: []byte(strconv.FormatInt(rc.Duration.Nanoseconds(), 10))})
 		}
 
 	case *extprocv3.ProcessingRequest_ResponseBody:
@@ -336,7 +414,7 @@ func (s *GenericExtProcServer) processPhase(procReq *extprocv3.ProcessingRequest
 		rc.Duration += dur
 
 		if rc.EndOfStream && s.options.UpdateDurationHeader {
-			rc.AppendHeader("x-extproc-duration-ns", HeaderValue{RawValue: []byte(strconv.FormatInt(rc.Duration.Nanoseconds(), 10))})
+			_ = rc.AppendHeader("x-extproc-duration-ns", HeaderValue{RawValue: []byte(strconv.FormatInt(rc.Duration.Nanoseconds(), 10))})
 		}
 
 	case *extprocv3.ProcessingRequest_ResponseTrailers:

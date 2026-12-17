@@ -34,6 +34,9 @@ type MockContext struct {
 	requestInfo   plugin.RequestInfo
 
 	routeCacheCleared bool
+	responseStatus    int32
+	responseStatusSet bool
+	responseBuffered  bool
 	checkpoint        mockCheckpoint
 	hasCheckpoint     bool
 }
@@ -50,6 +53,9 @@ type mockCheckpoint struct {
 	cancelBody        string
 	cancelHeaders     map[string]extproc.HeaderValue
 	routeCacheCleared bool
+	responseStatus    int32
+	responseStatusSet bool
+	responseBuffered  bool
 }
 
 // NewMockContext builds an empty mock context.
@@ -65,6 +71,13 @@ func (m *MockContext) WithContext(ctx context.Context) *MockContext {
 
 // RouteCacheCleared reports whether ClearRouteCache was called.
 func (m *MockContext) RouteCacheCleared() bool { return m.routeCacheCleared }
+
+// ResponseStatus returns the upstream status the plugin overwrote; false when
+// it was never changed.
+func (m *MockContext) ResponseStatus() (int32, bool) { return m.responseStatus, m.responseStatusSet }
+
+// ResponseBodyBuffered reports whether BufferResponseBody was called.
+func (m *MockContext) ResponseBodyBuffered() bool { return m.responseBuffered }
 
 // WithEndOfStream sets the EndOfStream return value (chainable).
 func (m *MockContext) WithEndOfStream(v bool) *MockContext {
@@ -112,6 +125,9 @@ func (m *MockContext) CancelStatus() (int32, bool) {
 
 // CancelBody returns the short-circuit response body.
 func (m *MockContext) CancelBody() string { return m.cancelBody }
+
+// CancelHeaders returns the headers attached to the short-circuit response.
+func (m *MockContext) CancelHeaders() map[string]extproc.HeaderValue { return m.cancelHeaders }
 
 // ---- plugin.Context implementation ----
 
@@ -177,6 +193,17 @@ func (m *MockContext) Context() context.Context {
 
 func (m *MockContext) ClearRouteCache() { m.routeCacheCleared = true }
 
+func (m *MockContext) OverwriteResponseStatus(status int32) error {
+	if err := extproc.ValidateStatus(status); err != nil {
+		return err
+	}
+	m.responseStatus = status
+	m.responseStatusSet = true
+	return nil
+}
+
+func (m *MockContext) BufferResponseBody() { m.responseBuffered = true }
+
 func (m *MockContext) BeginPlugin() {
 	values := make(map[string]any, len(m.values))
 	for k, v := range m.values {
@@ -193,6 +220,9 @@ func (m *MockContext) BeginPlugin() {
 		cancelBody:        m.cancelBody,
 		cancelHeaders:     m.cancelHeaders,
 		routeCacheCleared: m.routeCacheCleared,
+		responseStatus:    m.responseStatus,
+		responseStatusSet: m.responseStatusSet,
+		responseBuffered:  m.responseBuffered,
 	}
 	m.hasCheckpoint = true
 }
@@ -215,6 +245,9 @@ func (m *MockContext) RollbackPlugin() {
 	m.cancelBody = c.cancelBody
 	m.cancelHeaders = c.cancelHeaders
 	m.routeCacheCleared = c.routeCacheCleared
+	m.responseStatus = c.responseStatus
+	m.responseStatusSet = c.responseStatusSet
+	m.responseBuffered = c.responseBuffered
 	m.hasCheckpoint = false
 }
 

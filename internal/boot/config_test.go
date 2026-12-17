@@ -12,8 +12,8 @@ import (
 	"github.com/JimDevil/ext-proc/internal/model/config"
 	"github.com/JimDevil/ext-proc/internal/plugin"
 
-	_ "github.com/JimDevil/ext-proc/internal/plugins/apikeyextract"
-	_ "github.com/JimDevil/ext-proc/internal/plugins/modelrouter"
+	_ "github.com/JimDevil/ext-proc/internal/plugins/apikey-extract"
+	_ "github.com/JimDevil/ext-proc/internal/plugins/model-router"
 )
 
 // TestInitConfigLoadsSampleConfig is the guard against config typos: the
@@ -62,7 +62,7 @@ func TestInitConfigLoadsSampleConfig(t *testing.T) {
 	if got := table.Names(); len(got) != 2 || got[0] != "model-router" || got[1] != "apikey-extract" {
 		t.Fatalf("unexpected chain composition: %v", got)
 	}
-	if got := table.Compose("api.example.com", "/v1/chat/completions").Names(); len(got) != 2 {
+	if got := table.Compose("api.example.com", "/v1/chat/completions", "").Names(); len(got) != 2 {
 		t.Fatalf("unexpected composed chain: %v", got)
 	}
 }

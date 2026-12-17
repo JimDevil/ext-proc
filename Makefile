@@ -9,7 +9,7 @@ LDFLAGS := -s -w \
 	-X main.commit=$(COMMIT) \
 	-X main.date=$(BUILD_DATE)
 
-.PHONY: build build-all vet test test-repeat fmt fmt-check lint coverage ci vendor run clean image image-multi image-smoke image-clean e2e loadtest
+.PHONY: build build-all vet test test-repeat fmt fmt-check lint coverage ci vendor fuzz run clean image image-multi image-smoke image-clean e2e loadtest
 
 build:
 	mkdir -p bin
@@ -41,6 +41,17 @@ coverage:
 	go tool cover -func=coverage.out | tail -1
 
 ci: build-all vet fmt-check test-repeat
+
+# Short fuzz session per target (seconds, not CI-grade): a nightly/manual
+# fuzz run uses -fuzztime=5m per target.
+fuzz:
+	go test -fuzz=FuzzRawJSONObjectField -fuzztime=60s ./internal/plugins/model-router/
+	go test -fuzz=FuzzWriteSessionFingerprint -fuzztime=60s ./internal/plugins/model-router/
+	go test -fuzz=FuzzIsModelNotFoundResponse -fuzztime=60s ./internal/plugins/model-router/
+	go test -fuzz=FuzzValidateHeaderValue -fuzztime=30s ./sdk/
+	go test -fuzz=FuzzValidateHeaderName -fuzztime=30s ./sdk/
+	go test -fuzz=FuzzParseTraceparent -fuzztime=30s ./sdk/
+	go test -fuzz=FuzzGenHeaders -fuzztime=30s ./sdk/
 
 vendor:
 	go mod tidy && go mod vendor

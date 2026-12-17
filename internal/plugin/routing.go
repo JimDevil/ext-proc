@@ -38,6 +38,7 @@ type pluginSlot struct {
 // plugin built from the merged config (or a disable marker).
 type pluginVariant struct {
 	domains    []string
+	ingress    []string
 	pathPrefix string
 	disable    bool
 	plugin     Plugin
@@ -76,13 +77,14 @@ func (t *RouteTable) GlobalChain() *Chain {
 // Compose assembles the per-request chain: every slot resolves its own
 // variant (first matching rule wins, fallback to the global instance) and
 // contributes its instance — or is skipped when the matching rule disabled
-// the plugin for those routes. The result is an immutable Chain; each entry
-// carries its own resolved failure policy.
-func (t *RouteTable) Compose(authority, path string) *Chain {
+// the plugin for those routes. routeName is the Envoy route identity
+// (xds.route_name) used by the ingress match dimension. The result is an
+// immutable Chain; each entry carries its own resolved failure policy.
+func (t *RouteTable) Compose(authority, path, routeName string) *Chain {
 	host := strings.ToLower(stripPort(authority))
 	entries := make([]pluginEntry, 0, len(t.slots))
 	for _, slot := range t.slots {
-		if inst, ok := slot.resolve(host, path); ok {
+		if inst, ok := slot.resolve(host, path, routeName); ok {
 			entries = append(entries, pluginEntry{plugin: inst, failOpen: slot.failOpen})
 		}
 	}
@@ -92,9 +94,9 @@ func (t *RouteTable) Compose(authority, path string) *Chain {
 // resolve picks this slot's instance for a request: the first matching rule
 // wins (a matching rule with disable=true removes the plugin for the request);
 // no match falls back to the global instance.
-func (s *pluginSlot) resolve(host, path string) (Plugin, bool) {
+func (s *pluginSlot) resolve(host, path, routeName string) (Plugin, bool) {
 	for _, v := range s.variants {
-		if ruleMatches(v.domains, v.pathPrefix, host, path) {
+		if ruleMatches(v.domains, v.ingress, v.pathPrefix, host, path, routeName) {
 			if v.disable {
 				return nil, false
 			}
@@ -167,6 +169,9 @@ func BuildRouteTable(cfg ChainConfig, tree *gjson.Json, logger *slog.Logger, obs
 		if err != nil {
 			return nil, err
 		}
+		if err := guardRawNameMatches(tree, i, pc.Name); err != nil {
+			return nil, err
+		}
 
 		failOpen, err := resolveFailOpen(pc.FailurePolicy, cfg.FailurePolicy, pc.Name)
 		if err != nil {
@@ -183,7 +188,7 @@ func BuildRouteTable(cfg ChainConfig, tree *gjson.Json, logger *slog.Logger, obs
 		for j, mr := range pc.MatchRules {
 			if mr.Disable {
 				slot.variants = append(slot.variants, pluginVariant{
-					domains: mr.Domain, pathPrefix: mr.PathPrefix, disable: true,
+					domains: mr.Domain, ingress: mr.Ingress, pathPrefix: mr.PathPrefix, disable: true,
 				})
 				continue
 			}
@@ -193,7 +198,7 @@ func BuildRouteTable(cfg ChainConfig, tree *gjson.Json, logger *slog.Logger, obs
 				return nil, gerror.Wrapf(err, "plugin %s matchRule #%d failed to initialize", pc.Name, j)
 			}
 			slot.variants = append(slot.variants, pluginVariant{
-				domains: mr.Domain, pathPrefix: mr.PathPrefix, plugin: inst,
+				domains: mr.Domain, ingress: mr.Ingress, pathPrefix: mr.PathPrefix, plugin: inst,
 			})
 		}
 
@@ -215,6 +220,22 @@ func buildInstance(f Factory, cfgNode *gjson.Json, name string, logger *slog.Log
 		return nil, err
 	}
 	return p, nil
+}
+
+// guardRawNameMatches verifies that the raw config tree entry at the typed
+// config's position is the same plugin. The raw plugin config is looked up
+// positionally (chain.plugins.<idx>), so a mismatch between the typed slice
+// and the raw tree would silently hand one plugin's config to another — fail
+// loudly instead. A missing raw name (synthetic test trees) is tolerated.
+func guardRawNameMatches(tree *gjson.Json, idx int, name string) error {
+	if tree == nil {
+		return nil
+	}
+	raw := tree.Get("chain.plugins." + strconv.Itoa(idx) + ".name").String()
+	if raw != "" && raw != name {
+		return gerror.Newf("chain.plugins[%d]: raw config name %q does not match the typed config name %q; the typed and raw plugin lists must come from the same file", idx, raw, name)
+	}
+	return nil
 }
 
 // pluginConfigNode returns plugin i's private config node; nil when absent.
@@ -275,14 +296,34 @@ func deepMergeMaps(dst, src map[string]any) map[string]any {
 
 // ruleMatches reports whether a request matches one rule: every configured
 // dimension must match; empty dimensions match everything.
-func ruleMatches(domains []string, pathPrefix, host, path string) bool {
+func ruleMatches(domains, ingress []string, pathPrefix, host, path, routeName string) bool {
 	if len(domains) > 0 && !domainMatches(host, domains) {
+		return false
+	}
+	if len(ingress) > 0 && !ingressMatches(routeName, ingress) {
 		return false
 	}
 	if pathPrefix != "" && !strings.HasPrefix(path, pathPrefix) {
 		return false
 	}
 	return true
+}
+
+// ingressMatches implements the ingress matcher: the rule matches when
+// routeName equals any configured value (case-sensitive — route names are).
+// An empty route identity never matches: when Envoy does not forward
+// xds.route_name the dimension is unevaluable, and a rule must not fire on
+// unknown identity.
+func ingressMatches(routeName string, ingress []string) bool {
+	if routeName == "" {
+		return false
+	}
+	for _, v := range ingress {
+		if v == routeName {
+			return true
+		}
+	}
+	return false
 }
 
 // domainMatches implements the domain matcher: "*" matches everything,

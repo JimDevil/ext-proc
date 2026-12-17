@@ -11,6 +11,8 @@ data:
     logger:
       level: info
     server:
+      # Benchmark only: plaintext on all interfaces, accepted explicitly.
+      allowInsecure: true
       extProcPort: 50051
       metricsPort: 19090
       maxConcurrentStreams: 2000
@@ -31,7 +33,7 @@ data:
               - /chat/completions
             autoRouting:
               enable: false
-            rules: []
+              rules: []
         - name: apikey-extract
           enabled: true
           order: 20

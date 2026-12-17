@@ -6,6 +6,7 @@ package config
 import (
 	"context"
 	"log/slog"
+	"net"
 	"reflect"
 	"strings"
 	"sync"
@@ -120,6 +121,16 @@ type TLSConfig struct {
 	ReloadIntervalSeconds int `json:"reloadIntervalSeconds" yaml:"reloadIntervalSeconds"`
 }
 
+// KeepAliveConfig tunes the gRPC server keepalive. Zero values fall back to
+// the SDK defaults (60s ping time, 20s timeout, 30s enforcement threshold,
+// pings permitted without an active stream).
+type KeepAliveConfig struct {
+	TimeSeconds         int   `json:"timeSeconds" yaml:"timeSeconds"`
+	TimeoutSeconds      int   `json:"timeoutSeconds" yaml:"timeoutSeconds"`
+	MinTimeSeconds      int   `json:"minTimeSeconds" yaml:"minTimeSeconds"`
+	PermitWithoutStream *bool `json:"permitWithoutStream" yaml:"permitWithoutStream"`
+}
+
 // ServerConfig is the ext_proc service config.
 type ServerConfig struct {
 	// BindAddress is the gRPC listen address. Use 127.0.0.1 for a same-pod
@@ -143,6 +154,18 @@ type ServerConfig struct {
 	MaxSendMsgSize int `json:"maxSendMsgSize" yaml:"maxSendMsgSize"`
 	// TLS is the gRPC listener security configuration.
 	TLS TLSConfig `json:"tls" yaml:"tls"`
+	// AllowInsecure explicitly accepts a non-loopback ext_proc listener
+	// without TLS (demo/trusted-network deployments). Startup fails without
+	// it; setting it still logs a warning.
+	AllowInsecure bool `json:"allowInsecure" yaml:"allowInsecure"`
+	// EnablePprof exposes net/http/pprof under /debug/pprof on the metrics
+	// listener. Management port only; keep it out of public reach.
+	EnablePprof bool `json:"enablePprof" yaml:"enablePprof"`
+	// AccessLog emits one info-level log line per finished stream (metadata
+	// only). A missing key means enabled; set false to disable.
+	AccessLog *bool `json:"accessLog" yaml:"accessLog"`
+	// KeepAlive tunes gRPC connection keepalive; nil means SDK defaults.
+	KeepAlive *KeepAliveConfig `json:"keepAlive" yaml:"keepAlive"`
 	// UnreadyPropagationDelaySeconds is the drain delay between marking
 	// unready and stopping the server.
 	UnreadyPropagationDelaySeconds uint32 `json:"unreadyPropagationDelaySeconds" yaml:"unreadyPropagationDelaySeconds"`
@@ -179,6 +202,26 @@ func (c *Config) ApplyDefaults() {
 	}
 	if c.Server.MaxSendMsgSize == 0 {
 		c.Server.MaxSendMsgSize = 4 << 20
+	}
+	if c.Server.AccessLog == nil {
+		enabled := true
+		c.Server.AccessLog = &enabled
+	}
+	if c.Server.KeepAlive == nil {
+		c.Server.KeepAlive = &KeepAliveConfig{TimeSeconds: 60, TimeoutSeconds: 20, MinTimeSeconds: 30}
+	}
+	if c.Server.KeepAlive.TimeSeconds == 0 {
+		c.Server.KeepAlive.TimeSeconds = 60
+	}
+	if c.Server.KeepAlive.TimeoutSeconds == 0 {
+		c.Server.KeepAlive.TimeoutSeconds = 20
+	}
+	if c.Server.KeepAlive.MinTimeSeconds == 0 {
+		c.Server.KeepAlive.MinTimeSeconds = 30
+	}
+	if c.Server.KeepAlive.PermitWithoutStream == nil {
+		permit := true
+		c.Server.KeepAlive.PermitWithoutStream = &permit
 	}
 	if c.Server.TLS.MinVersion == "" {
 		c.Server.TLS.MinVersion = "1.2"
@@ -253,6 +296,24 @@ func (s ServerConfig) Validate() error {
 	if s.TerminationGracePeriodSeconds < 0 {
 		return gerror.New("server.terminationGracePeriodSeconds must not be negative")
 	}
+	if s.KeepAlive != nil {
+		if s.KeepAlive.TimeSeconds <= 0 || s.KeepAlive.TimeoutSeconds <= 0 || s.KeepAlive.MinTimeSeconds <= 0 {
+			return gerror.New("server.keepAlive timings must be greater than zero")
+		}
+	}
+	// Worst-case buffered body memory: every stream may hold one full body
+	// message in memory at the same time. Refuse configurations whose ceiling
+	// cannot possibly fit a realistic container; the runtime warning in
+	// server.Run covers the grey zone below.
+	const streamMemoryCeiling = 64 << 30
+	if uint64(s.MaxRecvMsgSize)*uint64(s.MaxConcurrentStreams) > streamMemoryCeiling {
+		return gerror.Newf(
+			"server.maxRecvMsgSize (%d) x server.maxConcurrentStreams (%d) exceeds %d bytes of worst-case buffered body memory; lower the limits and align them with the container memory limit",
+			s.MaxRecvMsgSize, s.MaxConcurrentStreams, streamMemoryCeiling)
+	}
+	if !s.TLS.Enabled && !s.AllowInsecure && !isLoopbackBindAddress(s.BindAddress) {
+		return gerror.New("server.tls is disabled on a non-loopback listener; enable TLS or set server.allowInsecure=true to accept an unencrypted ext_proc port explicitly")
+	}
 	switch s.TLS.MinVersion {
 	case "1.2", "1.3":
 	default:
@@ -276,6 +337,20 @@ func validatePort(field string, port int) error {
 		return gerror.Newf("%s %d is invalid (must be 1-65535)", field, port)
 	}
 	return nil
+}
+
+// isLoopbackBindAddress mirrors the SDK's IsLoopbackBind: loopback listeners
+// are exempt from the TLS requirement because they never leave the pod.
+func isLoopbackBindAddress(addr string) bool {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return false
+	}
+	if strings.EqualFold(addr, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(addr)
+	return ip != nil && ip.IsLoopback()
 }
 
 // ValidateReloadable rejects changes to sections that are captured once at

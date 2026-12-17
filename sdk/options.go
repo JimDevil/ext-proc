@@ -14,16 +14,67 @@ type ServerOptions struct {
 	// BindAddress / MetricsBindAddress select the listen interfaces. Empty
 	// means all interfaces. A sidecar deployment should use 127.0.0.1; a
 	// cross-pod deployment uses 0.0.0.0 behind a NetworkPolicy/TLS.
-	BindAddress                    string      `json:"bind_address" yaml:"bind_address"`
-	MetricsBindAddress             string      `json:"metrics_bind_address" yaml:"metrics_bind_address"`
-	ExtProcPort                    int         `json:"extproc_port" yaml:"extproc_port"`
-	MetricsHTTPPort                int         `json:"metrics_http_port" yaml:"metrics_http_port"`
-	MaxConcurrentStreams           uint32      `json:"max_concurrent_streams" yaml:"max_concurrent_streams"`
-	MaxRecvMsgSize                 int         `json:"max_recv_msg_size" yaml:"max_recv_msg_size"`
-	MaxSendMsgSize                 int         `json:"max_send_msg_size" yaml:"max_send_msg_size"`
-	TLS                            *TLSOptions `json:"tls" yaml:"tls"`
-	UnreadyPropagationDelaySeconds uint32      `json:"unready_propagation_delay_seconds" yaml:"unready_propagation_delay_seconds"`
-	TerminationGracePeriodSeconds  int32       `json:"termination_grace_period_seconds" yaml:"termination_grace_period_seconds"`
+	BindAddress          string      `json:"bind_address" yaml:"bind_address"`
+	MetricsBindAddress   string      `json:"metrics_bind_address" yaml:"metrics_bind_address"`
+	ExtProcPort          int         `json:"extproc_port" yaml:"extproc_port"`
+	MetricsHTTPPort      int         `json:"metrics_http_port" yaml:"metrics_http_port"`
+	MaxConcurrentStreams uint32      `json:"max_concurrent_streams" yaml:"max_concurrent_streams"`
+	MaxRecvMsgSize       int         `json:"max_recv_msg_size" yaml:"max_recv_msg_size"`
+	MaxSendMsgSize       int         `json:"max_send_msg_size" yaml:"max_send_msg_size"`
+	TLS                  *TLSOptions `json:"tls" yaml:"tls"`
+	// KeepAlive is nil → NewDefaultKeepAlive is applied by ServeWithMetrics.
+	KeepAlive *KeepAliveOptions `json:"keep_alive" yaml:"keep_alive"`
+	// AccessLog emits one info-level log line per finished stream (metadata
+	// only: ids, method/path, duration, short-circuit and error flags).
+	AccessLog bool `json:"access_log" yaml:"access_log"`
+	// EnablePprof exposes net/http/pprof under /debug/pprof on the metrics
+	// listener. Management port only — never expose it publicly.
+	EnablePprof                    bool   `json:"enable_pprof" yaml:"enable_pprof"`
+	UnreadyPropagationDelaySeconds uint32 `json:"unready_propagation_delay_seconds" yaml:"unready_propagation_delay_seconds"`
+	TerminationGracePeriodSeconds  int32  `json:"termination_grace_period_seconds" yaml:"termination_grace_period_seconds"`
+}
+
+// KeepAliveOptions tunes the gRPC server keepalive. The server pings idle
+// connections so half-open TCP peers (LB/NAT timeouts, node crashes) are
+// detected instead of leaving zombie streams that hold goroutines, memory and
+// retired plugin generations. The enforcement policy rejects client pings
+// more aggressive than MinTimeSeconds instead of killing the connection.
+type KeepAliveOptions struct {
+	// TimeSeconds is the idle time after which the server pings the client.
+	TimeSeconds int
+	// TimeoutSeconds is how long the server waits for a ping acknowledgement.
+	TimeoutSeconds int
+	// MinTimeSeconds is the enforcement threshold: client pings more frequent
+	// than this are rejected.
+	MinTimeSeconds int
+	// PermitWithoutStream allows client pings on connections with no active
+	// stream (keeps hot connections alive through idle load balancers).
+	PermitWithoutStream bool
+}
+
+// NewDefaultKeepAlive returns the production keepalive defaults.
+func NewDefaultKeepAlive() *KeepAliveOptions {
+	return &KeepAliveOptions{
+		TimeSeconds:         60,
+		TimeoutSeconds:      20,
+		MinTimeSeconds:      30,
+		PermitWithoutStream: true,
+	}
+}
+
+// Validate rejects a keepalive section with non-positive timing values.
+func (o *KeepAliveOptions) Validate() error {
+	if o == nil {
+		return nil
+	}
+	for name, v := range map[string]int{
+		"time": o.TimeSeconds, "timeout": o.TimeoutSeconds, "min_time": o.MinTimeSeconds,
+	} {
+		if v <= 0 {
+			return fmt.Errorf("keepalive %s must be greater than zero", name)
+		}
+	}
+	return nil
 }
 
 // TLSOptions configures TLS/mTLS on the ext_proc gRPC listener. ClientCAFile
@@ -47,6 +98,8 @@ func NewDefaultServerOptions() *ServerOptions {
 		MaxConcurrentStreams:           1000,
 		MaxRecvMsgSize:                 4 << 20,
 		MaxSendMsgSize:                 4 << 20,
+		KeepAlive:                      NewDefaultKeepAlive(),
+		AccessLog:                      true,
 		UnreadyPropagationDelaySeconds: 5,
 		TerminationGracePeriodSeconds:  10,
 	}
@@ -75,6 +128,9 @@ func (o *ServerOptions) Validate() error {
 	}
 	if o.TerminationGracePeriodSeconds < 0 {
 		return fmt.Errorf("termination grace period must not be negative")
+	}
+	if err := o.KeepAlive.Validate(); err != nil {
+		return err
 	}
 	if o.TLS != nil {
 		if o.TLS.CertFile == "" || o.TLS.KeyFile == "" {

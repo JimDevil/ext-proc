@@ -18,10 +18,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	extprocconfigv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	typev3 "github.com/envoyproxy/go-control-plane/envoy/type/v3"
 )
@@ -79,6 +81,7 @@ type PhaseResponse struct {
 	continueRequest   *extprocv3.CommonResponse    // continue response for headers/body phases
 	immediateResponse *extprocv3.ImmediateResponse // local reply (short-circuit)
 	clearRouteCache   bool
+	modeOverride      *extprocconfigv3.ProcessingMode // request-scoped processing mode change
 }
 
 // HeaderValue is the write-side carrier for a header value:
@@ -165,6 +168,14 @@ type RequestContext struct {
 	TraceID   string
 	SpanID    string
 
+	// Attributes are the Envoy stream attributes the filter was configured to
+	// send (request_attributes/response_attributes), flattened to strings.
+	// RouteName is the matched Envoy route name (attribute xds.route_name);
+	// for Higress-managed ingress routes this is "<namespace>/<ingress-name>",
+	// the same identity higress WasmPlugin matchRules bind by.
+	Attributes map[string]string
+	RouteName  string
+
 	AllHeaders AllHeaders
 
 	Started     time.Time
@@ -173,8 +184,9 @@ type RequestContext struct {
 	data        map[string]any
 	ctx         context.Context
 
-	phase    int
-	response PhaseResponse
+	phase                 int
+	response              PhaseResponse
+	modeOverrideRequested bool
 }
 
 // data must be allocated here, not in initReqCtx: that only runs in the
@@ -227,8 +239,9 @@ func initReqCtx(rc *RequestContext, headers *corev3.HeaderMap) error {
 		return val
 	}
 
-	// Reset the response state for this phase.
-	rc.ResetPhase()
+	// Reset the response state for this phase. ResetPhase's error is
+	// structurally always nil (it carries no failure mode).
+	_ = rc.ResetPhase()
 
 	var err error
 	rc.AllHeaders, err = genHeaders(headers)
@@ -296,6 +309,7 @@ func (rc *RequestContext) ResetPhase() error {
 	rc.response.continueRequest = nil
 	rc.response.immediateResponse = nil
 	rc.response.clearRouteCache = false
+	rc.response.modeOverride = nil
 	return nil
 }
 
@@ -332,9 +346,14 @@ func (rc *RequestContext) ContinueRequest() error {
 
 // CancelRequest short-circuits: terminates the request with a local reply.
 // headers are merged into headerMutation and attached to
-// ImmediateResponse.Headers. Note: the protocol has no immediate response in
-// the trailers phases.
+// ImmediateResponse.Headers. It returns an error in the trailers phases: the
+// protocol has no immediate response there, and a silent no-op would let a
+// plugin believe it rejected a request that was actually forwarded.
 func (rc *RequestContext) CancelRequest(status int32, headers map[string]HeaderValue, body string) error {
+	switch rc.phase {
+	case REQUEST_PHASE_REQUEST_TRAILERS, REQUEST_PHASE_RESPONSE_TRAILERS:
+		return fmt.Errorf("CancelRequest is not supported in the %s phase: the ext_proc protocol has no immediate response there", RequestPhaseToString(rc.phase))
+	}
 	if err := ValidateStatus(status); err != nil {
 		return err
 	}
@@ -362,12 +381,58 @@ func (rc *RequestContext) UnClearRouteCache() {
 	rc.response.clearRouteCache = false
 }
 
+// OverwriteResponseStatus rewrites the status of the upstream response.
+//
+// Only meaningful in a response-headers phase: Envoy applies the mutation when
+// it forwards the headers. :status is a pseudo header, so this bypasses the
+// plugin-facing header validation while still checking the status range.
+func (rc *RequestContext) OverwriteResponseStatus(status int32) error {
+	if err := ValidateStatus(status); err != nil {
+		return err
+	}
+	hm := rc.ensureHeaderMutation()
+	hm.SetHeaders = append(hm.SetHeaders, &corev3.HeaderValueOption{
+		Header: &corev3.HeaderValue{
+			Key:      ":status",
+			RawValue: []byte(strconv.Itoa(int(status))),
+		},
+		AppendAction: corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD,
+	})
+	return nil
+}
+
+// BufferResponseBody asks Envoy to switch the response body of THIS request to
+// BUFFERED, so a later response-body phase carries the complete body and can
+// replace it. Envoy honours mode_override only in header-phase responses and
+// only when the filter sets allow_mode_override: true, so call this from the
+// response-headers phase.
+//
+// Streaming responses should not be buffered: the whole body is held in memory
+// and nothing reaches the client until the last byte arrives.
+func (rc *RequestContext) BufferResponseBody() {
+	rc.modeOverrideRequested = true
+	rc.response.modeOverride = &extprocconfigv3.ProcessingMode{
+		ResponseBodyMode: extprocconfigv3.ProcessingMode_BUFFERED,
+	}
+}
+
+// ModeOverrideRequested reports whether the processor asked Envoy to buffer
+// the response body at least once in this stream (the extproc_buffer_response_body_requests_total
+// metric is derived from it).
+func (rc *RequestContext) ModeOverrideRequested() bool { return rc.modeOverrideRequested }
+
 // GetResponse builds the final response for the current phase:
 // with an immediateResponse set it short-circuits (except in trailers phases);
 // otherwise the continue response is rebuilt unconditionally, folding in
 // mutations added after the processor returned (e.g. self-timing headers) and
-// defaulting "nothing set" to a plain continue.
-func (rc *RequestContext) GetResponse(phase int) (*extprocv3.ProcessingResponse, error) {
+// defaulting "nothing set" to a plain continue. A pending mode override is
+// attached to every response shape; Envoy ignores it outside header phases.
+func (rc *RequestContext) GetResponse(phase int) (resp *extprocv3.ProcessingResponse, err error) {
+	defer func() {
+		if resp != nil && rc.response.modeOverride != nil {
+			resp.ModeOverride = rc.response.modeOverride
+		}
+	}()
 
 	// Handle immediate responses first.
 	if rc.response.immediateResponse != nil {
@@ -523,6 +588,7 @@ type PhaseSnapshot struct {
 	continueRequest   *extprocv3.CommonResponse
 	immediateResponse *extprocv3.ImmediateResponse
 	clearRouteCache   bool
+	modeOverride      *extprocconfigv3.ProcessingMode
 	data              map[string]any
 }
 
@@ -534,6 +600,7 @@ func (rc *RequestContext) SnapshotPhase() PhaseSnapshot {
 		continueRequest:   rc.response.continueRequest,
 		immediateResponse: rc.response.immediateResponse,
 		clearRouteCache:   rc.response.clearRouteCache,
+		modeOverride:      rc.response.modeOverride,
 		data:              cloneData(rc.data),
 	}
 }
@@ -545,6 +612,7 @@ func (rc *RequestContext) RestorePhase(snapshot PhaseSnapshot) {
 	rc.response.continueRequest = snapshot.continueRequest
 	rc.response.immediateResponse = snapshot.immediateResponse
 	rc.response.clearRouteCache = snapshot.clearRouteCache
+	rc.response.modeOverride = snapshot.modeOverride
 	rc.data = cloneData(snapshot.data)
 }
 
@@ -683,10 +751,11 @@ func (rc *RequestContext) RemoveHeadersVariadic(headers ...string) error {
 
 // ReplaceBodyChunk replaces the body bytes of the current message.
 //
-// It deliberately leaves Content-Length alone: under a STREAMED body mode the
-// chunk is only part of the body, so its length is not the message length. Use
-// ReplaceBody when the filter is configured BUFFERED and this call carries the
-// whole body.
+// Envoy delivers one body message per buffer window: under a BUFFERED body
+// mode that message is the whole body, under a STREAMED body mode it is one
+// chunk. Content-Length is deliberately left alone — Envoy recalculates it
+// when a filter mutates a buffered body, and a single streamed chunk is not
+// the full body.
 //
 // An empty body is a no-op; use ClearBodyChunk or ClearBody to remove a body.
 func (rc *RequestContext) ReplaceBodyChunk(body []byte) error {
@@ -703,12 +772,10 @@ func (rc *RequestContext) ReplaceBodyChunk(body []byte) error {
 	return nil
 }
 
-// ReplaceBody replaces the whole body.
-//
-// Only correct when the filter is configured BUFFERED, so that a single body
-// message carries the entire body. Under STREAMED use ReplaceBodyChunk. The
-// Content-Length header is deliberately left alone: Envoy recalculates it when
-// a filter mutates the body, and a single streamed chunk is not the full body.
+// ReplaceBody replaces the body of the current message. It is the preferred
+// spelling for BUFFERED body mode where the single message is the whole body;
+// under STREAMED mode it replaces only the current chunk (see ReplaceBodyChunk
+// — both share the same implementation).
 func (rc *RequestContext) ReplaceBody(body []byte) error {
 	return rc.ReplaceBodyChunk(body)
 }

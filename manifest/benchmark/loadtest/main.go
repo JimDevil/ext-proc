@@ -140,7 +140,7 @@ func one(client *http.Client, host string, port int, hostHeader, apiKey, body st
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		io.Copy(io.Discard, resp.Body)
+		_, _ = io.Copy(io.Discard, resp.Body)
 		return result{Err: true}
 	}
 	var first time.Time

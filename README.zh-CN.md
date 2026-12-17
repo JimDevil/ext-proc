@@ -38,8 +38,8 @@ WASM 插件与 Envoy 同进程共生——内存、故障、运维全部耦合�
 - **标准化插件接入** —— 六阶段回调 + `BasePlugin` 空实现 + `init()` 自注册：一个包、五步接入、互不影响。
 - **配置热更新** —— GoFrame gcfg watch `config.yaml`，filter chain 原子重建；在途请求继续走旧链，旧 generation 在最后一个流结束后 `Close`，全程零重启。
 - **双层容错** —— 链级 `fail_open` / `fail_closed` 与 Envoy `failure_mode_allow` 对齐，且每个插件可单独覆盖（`plugins[].failurePolicy`）：同一条链里鉴权插件 fail-closed、路由辅助插件 fail-open。`fail_open` 会回滚该插件的 mutation 与请求态，并计入插件失败指标。
-- **可观测性** —— Prometheus 指标（流数、阶段错误、带经典 bucket 的耗时直方图，以及按 `plugin`/`phase` 拆分的插件延迟与失败数）+ gRPC/HTTP 健康检查 + 只记录元数据的 slog 结构化日志。原始 header 和 body 永不落日志。指标目录见 [`docs/metrics.md`](docs/metrics.md)。Grafana dashboard：[`manifest/deploy/grafana-dashboard.json`](manifest/deploy/grafana-dashboard.json)。
-- **生产工程** —— 三步曲优雅退出（摘流 → 传播延迟 → 有界排空）；gRPC 流控交给 Envoy 背压；**panic 防护** —— 插件或处理器 panic 只影响当前流，按 failurePolicy 处理并计入 `extproc_panic_recoveries_total`。
+- **可观测性** —— Prometheus 指标（流数、阶段错误、带经典 bucket 的耗时直方图、按 `plugin`/`phase` 拆分的插件延迟与失败数，外加标准 Go runtime/进程指标）+ gRPC/HTTP 健康检查 + 每条流一条仅含元数据的 access log + 可选的 `/debug/pprof`。原始 header 和 body 永不落日志。指标目录见 [`docs/metrics.md`](docs/metrics.md)。Grafana dashboard：[`manifest/deploy/grafana-dashboard.json`](manifest/deploy/grafana-dashboard.json)。
+- **生产工程** —— 三步曲优雅退出（摘流 → 传播延迟 → 有界排空）；gRPC server keepalive 主动探测半开连接（LB/NAT 静默丢对端不再泄漏僵尸流）；**panic 防护** —— 插件或处理器 panic 只影响当前流，按 failurePolicy 处理并计入 `extproc_panic_recoveries_total`。
 
 ## 生产化能力
 
@@ -48,16 +48,16 @@ WASM 插件与 Envoy 同进程共生——内存、故障、运维全部耦合�
 | 数据面 | 每请求一条 gRPC 流、六阶段回调、BUFFERED/STREAMED 防护、可配置 gRPC 消息上限、有界 body 处理 |
 | 失败语义 | 插件级 `fail_open` / `fail_closed`、插件边界 panic 恢复、mutation + 请求态回滚、`ImmediateResponse` 无条件拒绝 |
 | 生命周期 | 事务性热更新（构建 → 校验 → 原子发布）、按流 pin generation、最后一个流结束后 `Close` 旧代、插件 `Close` 幂等 |
-| 安全 | header 名/值校验、Envoy 受保护头拒绝、元数据日志不含凭据、TLS/mTLS、证书/CA 热加载、NetworkPolicy 示例 |
-| 可观测性 | stream/phase/plugin Prometheus 指标、经典直方图（stream duration 另带 native）、W3C `traceparent` 传播、元数据日志、`/healthz` `/readyz`、gRPC health Watch、Grafana dashboard |
-| 交付 | vendor 离线构建、scratch 多架构镜像、版本/commit 标签、Docker healthcheck、CI（build/vet/race ×2）、Envoy e2e 与 k6 压测 |
+| 安全 | header 名/值校验、Envoy 受保护头拒绝、元数据日志不含凭据、TLS/mTLS、非 loopback 明文监听必须显式 `allowInsecure` 才能启动、证书/CA 热加载、NetworkPolicy 示例 |
+| 可观测性 | stream/phase/plugin Prometheus 指标、经典直方图（stream duration 另带 native）、Go runtime/进程指标、W3C `traceparent` 传播、每流 access log、元数据日志、`/healthz` `/readyz`、可选 `/debug/pprof`、双视图 gRPC health、Grafana dashboard |
+| 交付 | vendor 离线构建、scratch 多架构镜像、版本/commit 标签、Docker healthcheck、CI（build/vet/fmt/race ×2/golangci-lint/govulncheck）、解析器 fuzz 目标、Envoy e2e 与 k6 压测 |
 
 ## 运维端点
 
 | 端点 | 用途 |
 |---|---|
 | gRPC `:50051` | `envoy.service.ext_proc.v3.ExternalProcessor` |
-| gRPC health | `grpc.health.v1.Health/Check` 与 `Watch`；摘流时转为 NOT_SERVING |
+| gRPC health | `grpc.health.v1.Health/Check` 与 `Watch`，双视图：空 service（存活探针）进程存活期间恒为 SERVING；`ext-proc`（就绪探针）摘流时转为 NOT_SERVING |
 | HTTP `:19090/metrics` | Prometheus 指标（默认端口，可配置） |
 | HTTP `:19090/healthz` | 存活探针；进程运行即 200 |
 | HTTP `:19090/readyz` | 就绪探针；SIGTERM 开始 drain 后返回 503 |
@@ -94,6 +94,8 @@ plugins:
   - domain: ["api.example.com"]
     pathPrefix: /v1/chat
     config: { modelToHeader: x-model-chat }        # 深合并覆盖全局配置
+  - ingress: ["default/llm-ingress"]               # 路由级绑定（见下）
+    config: { modelToHeader: x-model-chat }
   - domain: ["*.internal.corp"]
     disable: true                                  # 该域名下关闭此插件
 - name: apikey-extract
@@ -104,6 +106,7 @@ plugins:
 ```
 
 - `domain` 支持精确、`*.通配` 或 `*`（匹配前剥离端口、大小写不敏感）；`pathPrefix` 为前缀匹配——一条规则的所有维度都命中才算命中。
+- **`ingress` 把规则绑定到路由**（对齐 higress WasmPlugin `matchRules.ingress`）：取值为 Envoy 路由名——Higress Ingress 生成的路由格式为 `<命名空间>/<Ingress名称>`。前提是 Envoy 侧 ext_proc filter 配置了 `request_attributes: [xds.route_name]`（[`manifest/envoyfilter-demo.yaml`](manifest/envoyfilter-demo.yaml) 已包含）；身份不可得时该维度永不命中，回退全局配置。路由名怎么查见 [`docs/runbook.md`](docs/runbook.md)。
 - 规则的 `config` 与插件全局配置深合并；`disable: true` 在命中路由关闭该插件（不影响其他插件）。
 - 每个插件的变体在配置加载时预构建（每规则一个实例），整表热更新原子换——在途请求走旧表，新请求立即使用命中的变体。
 
@@ -262,7 +265,8 @@ chain:
 ## 注意事项
 
 - **失败策略**：`fail_closed` 返回 gRPC 错误，最终是否放行仍由 Envoy 的 `failure_mode_allow` 决定。必须无条件拒绝的请求（例如鉴权）应使用 `CancelRequest` 发本地响应，`apikey-extract` 的 required 模式就是这么做的。
-- **热更新**：只有 `chain` 段可热更新。新配置会先完整构建并校验，成功后才原子发布；构建失败保留旧链和旧配置。`app` / `logger` / `server` 变更需要重启进程。旧 generation 在最后一个在途流结束后关闭，因此插件可以持有连接/缓存，只要 `Close` 幂等释放。注意：GoFrame gcfg 监听的是文件 inode，**k8s ConfigMap 以符号链接重命名方式更新时可能不触发 watch**——改完 ConfigMap 请重启 Pod，或用共享卷就地编辑文件。
+- **热更新**：只有 `chain` 段可热更新。新配置会先完整构建并校验，成功后才原子发布；构建失败保留旧链和旧配置。`app` / `logger` / `server` 变更需要重启进程。旧 generation 在最后一个在途流结束后关闭，因此插件可以持有连接/缓存，只要 `Close` 幂等释放。注意：GoFrame gcfg 监听的是文件 inode，**k8s ConfigMap 以符号链接重命名方式更新时可能不触发 watch**——用 `config reloaded` 日志确认生效，未生效时发 `SIGHUP` 强制重读（运维兜底）或重启 Pod，详见 [`docs/runbook.md`](docs/runbook.md)。
+- **明文监听**：`bindAddress` 非 loopback 且 TLS 关闭时启动直接失败，除非显式声明 `server.allowInsecure: true`（声明后启动仍会告警）。`127.0.0.1` 的 sidecar 形态不受影响。
 - **Envoy 受保护头**：`:method`、`:authority`、`host`、`x-envoy-*` 不可改写；SDK 会在写入前直接返回明确错误。
 - **Content-Length**：插件改写 body 时由 Envoy 重新计算，SDK 不再写入；插件不应自己设置 `content-length`。
 - **大 body**：`server.maxRecvMsgSize` / `maxSendMsgSize` 必须不小于 Envoy buffer 的 body 上限。`BUFFERED` 下一条消息就是完整 body；`STREAMED` 下样例插件会识别分块并跳过，避免改写不完整的 JSON。

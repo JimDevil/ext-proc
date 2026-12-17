@@ -42,6 +42,7 @@ chain:
           - /completions
           - /embeddings
           - /messages
+        enableRoutingKey: false
     - name: apikey-extract
       enabled: true
       order: 20

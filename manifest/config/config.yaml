@@ -22,17 +22,35 @@ server:
   metricsBindAddress: 0.0.0.0
   # ext_proc gRPC listen port (Envoy's grpc_service points here)
   extProcPort: 50051
-  # Prometheus metrics/health port (/metrics, /healthz, /readyz). 9090 often
-  # collides with local proxy tools on laptops, so the default is 19090.
+  # Prometheus metrics/health port (/metrics, /healthz, /readyz,
+  # /debug/pprof when enablePprof is true). 9090 often collides with local
+  # proxy tools on laptops, so the default is 19090.
   metricsPort: 19090
-  # gRPC per-process concurrent-stream cap (one goroutine per stream; size it
-  # with memory load tests)
+  # gRPC per-process concurrent-stream cap (one goroutine per stream). Size
+  # it with memory load tests: worst-case buffered body memory is
+  # maxRecvMsgSize x maxConcurrentStreams (16 MiB x 1000 = ~16 GiB here), so
+  # the container memory limit must match. Startup warns past 2 GiB and
+  # refuses configurations above 64 GiB.
   maxConcurrentStreams: 1000
-  # gRPC message limits (bytes). Must be at least as large as the bodies Envoy
-  # is configured to buffer; the gRPC default of 4 MiB is often too small for
-  # BUFFERED LLM requests.
+  # gRPC message limits (bytes). Must be at least as large as the bodies
+  # Envoy is configured to buffer; the gRPC default of 4 MiB is often too
+  # small for BUFFERED LLM requests.
   maxRecvMsgSize: 16777216
   maxSendMsgSize: 16777216
+  # One info-level access log line per finished stream (metadata only:
+  # ids, method/path without query, duration, short-circuit/error flags).
+  accessLog: true
+  # Expose net/http/pprof under /debug/pprof on the metrics port for live
+  # profiling. Management port only — never expose it publicly.
+  enablePprof: false
+  # gRPC keepalive: the server pings idle connections so half-open TCP peers
+  # (LB/NAT drops) are detected instead of leaving zombie streams. Defaults:
+  # time 60s, timeout 20s, minTime 30s, permitWithoutStream true.
+  # keepAlive:
+  #   timeSeconds: 60
+  #   timeoutSeconds: 20
+  #   minTimeSeconds: 30
+  #   permitWithoutStream: true
   # TLS/mTLS for the gRPC listener. Sidecars on loopback may leave it
   # disabled; cross-pod deployments should enable it. clientCAFile turns on
   # mutual TLS and requires Envoy to present a client certificate.
@@ -45,6 +63,11 @@ server:
     # Poll certFile/keyFile/clientCAFile for rotation. 0 disables polling
     # (rotation then requires a restart); 30 is a reasonable production value.
     reloadIntervalSeconds: 0
+  # REQUIRED above because tls.enabled is false while bindAddress is
+  # 0.0.0.0: startup refuses a non-loopback plaintext listener unless it is
+  # accepted explicitly. This sample is a demo profile; production cross-pod
+  # deployments must enable TLS (and mTLS) instead.
+  allowInsecure: true
   # Graceful shutdown: propagation delay after marking unready (seconds)
   unreadyPropagationDelaySeconds: 5
   # Graceful shutdown: drain window for in-flight streams (seconds); past it
@@ -61,7 +84,10 @@ chain:
   failurePolicy: fail_closed
   plugins:
     # Model routing: extracts the model from the request body and injects a
-    # routing header (migrated from the higress model-router plugin).
+    # routing header (migrated from the higress model-router plugin). Also
+    # validates generation requests (local 400 envelopes) and normalizes
+    # bounded 404 model-not-found responses to 400 — the latter requires
+    # allow_mode_override: true in the Envoy ext_proc filter config.
     # Routing is a nice-to-have: a failure here may fail open, while auth
     # plugins should keep the chain default (fail_closed).
     - name: model-router
@@ -87,24 +113,33 @@ chain:
           - /completions
           - /embeddings
           - /messages
+        # Replace any client-supplied X-SMG-Routing-Key with a SHA-256
+        # fingerprint of the API key and the original request body (a stable
+        # scheduling hint). Requires authorization / x-api-key / x-authorization
+        # / anthropic-api-key; requests without credentials get no key.
+        enableRoutingKey: false
         # Auto routing: when the model value is "higress/auto", the target
         # model is rewritten by regex rules
         autoRouting:
           enable: false
           # Fallback model when no rule matches; leave empty to keep the request
           defaultModel: ""
-        # pattern is a regex matched against the LAST user message text
-        rules: []
+          # pattern is a regex matched against the LAST user message text
+          rules: []
         # rules:
         #   - pattern: "(?i)translate|翻译"
         #     model: provider-a/translate-model
         # Route-scoped overrides for THIS plugin (higress wasmPlugin matchRules
         # style): rules evaluated in order, first match wins; rule config
         # deep-merges over the config above; disable turns the plugin off for
-        # the matched routes.
+        # the matched routes. ingress matches the Envoy route name (for
+        # Higress ingress routes "<namespace>/<ingress-name>") and requires
+        # "xds.route_name" in the ext_proc filter's request_attributes.
         # matchRules:
         #   - domain: ["api.example.com"]
         #     pathPrefix: /v1/chat
+        #     config: { modelToHeader: x-model-chat }
+        #   - ingress: ["default/llm-ingress"]
         #     config: { modelToHeader: x-model-chat }
         #   - domain: ["*.internal.corp"]
         #     disable: true
@@ -128,7 +163,9 @@ chain:
         # The extracted key is injected into this request header
         targetHeader: x-extracted-apikey
         # After a hit, delete the key from the source header (keeps it from
-        # leaking upstream; query sources cannot be deleted)
+        # leaking upstream). WARNING: query sources cannot be stripped — the
+        # key stays in the :path pseudo header and reaches the upstream. Do
+        # not rely on stripSource to protect credentials passed via query.
         stripSource: false
         # When no source matches: true rejects (rejectStatus), false passes.
         # The sample runs as an auth-style extractor, so it rejects by default;

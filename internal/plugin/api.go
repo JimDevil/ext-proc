@@ -31,11 +31,22 @@ type ChainConfig struct {
 // matchRules model, but owned per plugin). A rule matches when ALL of its
 // dimensions match; rules are evaluated in order and the FIRST match wins;
 // requests matching no rule use the plugin's global config.
+//
+// The ingress dimension requires the Envoy ext_proc filter to forward the
+// route identity: add "xds.route_name" to the filter's request_attributes
+// (see manifest/envoyfilter-demo.yaml). A rule with ingress entries never
+// matches when the route identity is unknown.
 type MatchRule struct {
 	// Domain matches the request authority: exact name, "*.example.com" style
 	// wildcards, or "*" for any. The port is stripped and the match is
 	// case-insensitive.
 	Domain []string `json:"domain" yaml:"domain"`
+	// Ingress matches the Envoy route name — for Higress-managed ingress
+	// routes "<namespace>/<ingress-name>", the same values higress WasmPlugin
+	// matchRules bind by. Requires "xds.route_name" in the filter's
+	// request_attributes; an empty route identity never matches this
+	// dimension.
+	Ingress []string `json:"ingress" yaml:"ingress"`
 	// PathPrefix matches the request path by prefix; empty matches all paths.
 	PathPrefix string `json:"pathPrefix" yaml:"pathPrefix"`
 	// Disable turns THIS plugin off for the matched routes (other plugins are
@@ -89,8 +100,9 @@ type Context interface {
 	// plugins rarely need to call this explicitly.
 	ContinueRequest() error
 	// CancelRequest short-circuits: terminates the request with a local reply;
-	// the rest of this phase and all later phases are skipped.
-	// Note: the protocol has no immediate response in the trailers phases.
+	// the rest of this phase and all later phases are skipped. It returns an
+	// error in the trailers phases — the protocol has no immediate response
+	// there, so a rejection must happen in an earlier phase.
 	CancelRequest(status int32, headers map[string]extproc.HeaderValue, body string) error
 	// AppendHeader appends a header (keeps existing values with the same name).
 	AppendHeader(name string, hv extproc.HeaderValue) error
@@ -123,6 +135,14 @@ type Context interface {
 	// ClearRouteCache asks Envoy to re-evaluate the route after the plugin
 	// changed a header that routing depends on.
 	ClearRouteCache()
+	// OverwriteResponseStatus rewrites the upstream response status. It only
+	// takes effect in a response-headers phase.
+	OverwriteResponseStatus(status int32) error
+	// BufferResponseBody asks Envoy to switch this request's response body to
+	// BUFFERED so a later response-body phase can replace it wholesale. It is
+	// only honoured in a response-headers phase, when the Envoy filter sets
+	// allow_mode_override: true. Do not use it for streaming responses.
+	BufferResponseBody()
 	// BeginPlugin marks the start of one plugin invocation. The framework
 	// calls it before every plugin so it can roll partial mutations and
 	// request-scoped state back if that plugin fails under fail_open.

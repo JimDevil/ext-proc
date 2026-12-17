@@ -15,7 +15,7 @@ func TestHealthServerStateTransitions(t *testing.T) {
 	t.Parallel()
 
 	hs := NewHealthServer()
-	res, err := hs.Check(context.Background(), &hpb.HealthCheckRequest{})
+	res, err := hs.Check(context.Background(), &hpb.HealthCheckRequest{Service: ReadinessServiceName})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,6 +29,35 @@ func TestHealthServerStateTransitions(t *testing.T) {
 	hs.MarkUnready()
 	if hs.GetStatus() != hpb.HealthCheckResponse_NOT_SERVING {
 		t.Fatal("MarkUnready did not update the status")
+	}
+}
+
+// TestHealthLivenessVsReadinessView locks the two health views: the empty
+// service (k8s liveness probes without a service field) stays SERVING through
+// a drain, the named readiness service follows the runtime state, and unknown
+// services return NotFound.
+func TestHealthLivenessVsReadinessView(t *testing.T) {
+	t.Parallel()
+
+	hs := NewReadyHealthServer(ReadinessServiceName)
+	check := func(service string) (hpb.HealthCheckResponse_ServingStatus, error) {
+		res, err := hs.Check(context.Background(), &hpb.HealthCheckRequest{Service: service})
+		return res.GetStatus(), err
+	}
+
+	hs.MarkUnready()
+	if st, err := check(""); err != nil || st != hpb.HealthCheckResponse_SERVING {
+		t.Fatalf("empty service must stay SERVING during drain: %v %v", st, err)
+	}
+	if st, err := check(ReadinessServiceName); err != nil || st != hpb.HealthCheckResponse_NOT_SERVING {
+		t.Fatalf("readiness service must be NOT_SERVING during drain: %v %v", st, err)
+	}
+	if _, err := check("other"); err == nil {
+		t.Fatal("unknown services must return an error")
+	}
+	hs.MarkReady()
+	if st, _ := check(ReadinessServiceName); st != hpb.HealthCheckResponse_SERVING {
+		t.Fatalf("readiness service must recover: %v", st)
 	}
 }
 
@@ -58,10 +87,10 @@ func TestHealthWatchStreamsTransitions(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stream := &fakeWatchStream{ctx: ctx, sent: make(chan hpb.HealthCheckResponse_ServingStatus, 4)}
-	hs := NewReadyHealthServer()
+	hs := NewReadyHealthServer(ReadinessServiceName)
 
 	errCh := make(chan error, 1)
-	go func() { errCh <- hs.Watch(&hpb.HealthCheckRequest{}, stream) }()
+	go func() { errCh <- hs.Watch(&hpb.HealthCheckRequest{Service: ReadinessServiceName}, stream) }()
 
 	if got := receiveStatus(t, stream.sent); got != hpb.HealthCheckResponse_SERVING {
 		t.Fatalf("initial watch status mismatch: %v", got)

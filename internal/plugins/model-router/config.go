@@ -9,16 +9,17 @@ import (
 	extproc "github.com/JimDevil/ext-proc/sdk"
 	"github.com/gogf/gf/v2/encoding/gjson"
 	"github.com/gogf/gf/v2/errors/gerror"
+
+	"github.com/JimDevil/ext-proc/internal/plugin"
 )
 
 const (
 	// autoModelPrefix is the magic model name that triggers auto routing
 	// (aligned with the higress convention).
 	autoModelPrefix = "higress/auto"
-	// defaultModelHeader is the routing header used when modelToHeader is not
-	// configured at all (aligned with the higress default). Set it explicitly
-	// to "" to disable header injection.
-	defaultModelHeader = "x-higress-llm-model"
+	// autoRoutingHeader is the routing header auto routing always writes,
+	// independent of modelToHeader (aligned with the higress implementation).
+	autoRoutingHeader = "x-higress-llm-model"
 )
 
 // defaultPathSuffixes is the enabled path-suffix list when enableOnPathSuffix
@@ -65,6 +66,9 @@ type Config struct {
 	autoRoutingRules []autoRule
 	// defaultModel is the fallback when no rule matches.
 	defaultModel string
+	// enableRoutingKey derives the X-SMG-Routing-Key fingerprint header from
+	// the API key and the original request body.
+	enableRoutingKey bool
 }
 
 // parseConfig parses the plugin config from its config node; a nil cfg
@@ -72,7 +76,6 @@ type Config struct {
 func parseConfig(cfg *gjson.Json, logger *slog.Logger) (*Config, error) {
 	c := &Config{
 		modelKey:           "model",
-		modelToHeader:      defaultModelHeader,
 		enableOnPathSuffix: slices.Clone(defaultPathSuffixes),
 	}
 	if cfg == nil {
@@ -82,15 +85,12 @@ func parseConfig(cfg *gjson.Json, logger *slog.Logger) (*Config, error) {
 	if v := cfg.Get("modelKey").String(); v != "" {
 		c.modelKey = v
 	}
-	// Distinguish "key absent" (use the higress-compatible default header)
-	// from "key explicitly empty" (disable header injection entirely).
-	if node := cfg.Get("modelToHeader"); node == nil || node.IsNil() {
-		c.modelToHeader = defaultModelHeader
-	} else {
-		c.modelToHeader = node.String()
-	}
+	// modelToHeader stays empty when absent: the original plugin only injects a
+	// routing header when the option is configured.
+	c.modelToHeader = cfg.Get("modelToHeader").String()
 	c.addProviderHeader = cfg.Get("addProviderHeader").String()
 	c.keepOriginalModelName = cfg.Get("keepOriginalModelName").Bool()
+	c.enableRoutingKey = cfg.Get("enableRoutingKey").Bool()
 
 	if err := validateHeaderOption("modelToHeader", c.modelToHeader); err != nil {
 		return nil, err
@@ -131,6 +131,20 @@ func parseConfig(cfg *gjson.Json, logger *slog.Logger) (*Config, error) {
 	if c.enableAutoRouting && c.defaultModel == "" && len(c.autoRoutingRules) == 0 {
 		logger.Warn("auto routing enabled but neither rules nor defaultModel configured; higress/auto requests stay untouched")
 	}
+
+	plugin.WarnUnknownConfigFields(cfg, logger, "model-router", plugin.ConfigSchema{
+		"modelKey":              nil,
+		"modelToHeader":         nil,
+		"addProviderHeader":     nil,
+		"keepOriginalModelName": nil,
+		"enableOnPathSuffix":    nil,
+		"enableRoutingKey":      nil,
+		"autoRouting": plugin.ConfigSchema{
+			"enable":       nil,
+			"defaultModel": nil,
+			"rules":        []plugin.ConfigSchema{{"pattern": nil, "model": nil}},
+		},
+	})
 	return c, nil
 }
 

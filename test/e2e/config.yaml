@@ -21,6 +21,8 @@ server:
     clientCAFile: ""
     minVersion: "1.2"
     reloadIntervalSeconds: 0
+  # Local e2e only: plaintext demo listener, accepted explicitly.
+  allowInsecure: true
   unreadyPropagationDelaySeconds: 2
   terminationGracePeriodSeconds: 10
 
