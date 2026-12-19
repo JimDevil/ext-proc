@@ -1,0 +1,57 @@
+# Unix-domain-socket sidecar profile: ext-proc listens on a Unix socket in a
+# Pod-shared emptyDir volume instead of a TCP port. Envoy connects through an
+# upstream `pipe` address, so no gRPC TCP port or TLS listener is exposed.
+# The metrics/health HTTP listener remains TCP.
+app:
+  name: ext-proc
+  version: v0.1.0
+
+logger:
+  level: info
+
+server:
+  # Absolute path of the gRPC Unix domain socket. Its parent directory must
+  # exist and be writable (shared with Envoy, see deployment-patch.yaml).
+  unixSocketPath: /var/run/ext-proc/ext-proc.sock
+  # Ignored for gRPC when unixSocketPath is set.
+  bindAddress: 127.0.0.1
+  extProcPort: 50051
+  # Metrics/health remain TCP. Bind 0.0.0.0 so kubelet HTTP probes can reach
+  # them on the Pod IP; there is no Service in front of this listener.
+  metricsBindAddress: 0.0.0.0
+  metricsPort: 19090
+  maxConcurrentStreams: 1000
+  maxRecvMsgSize: 16777216
+  maxSendMsgSize: 16777216
+  # A Unix socket is Pod-local; TLS must stay disabled with unixSocketPath.
+  tls:
+    enabled: false
+    certFile: ""
+    keyFile: ""
+    clientCAFile: ""
+    minVersion: "1.2"
+    reloadIntervalSeconds: 0
+  unreadyPropagationDelaySeconds: 5
+  terminationGracePeriodSeconds: 15
+
+chain:
+  failurePolicy: fail_closed
+  plugins:
+    - name: model-router
+      enabled: true
+      order: 10
+      config:
+        modelKey: model
+        modelToHeader: x-higress-llm-model
+        enableOnPathSuffix:
+          - /chat/completions
+          - /completions
+          - /embeddings
+          - /messages
+        enableRoutingKey: false
+    - name: apikey-extract
+      enabled: true
+      order: 20
+      config:
+        targetHeader: x-extracted-apikey
+        required: true

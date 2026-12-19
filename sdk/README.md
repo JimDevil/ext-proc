@@ -17,6 +17,7 @@ import-path change.
 | **plugin-level rollback** | The responsibility chain snapshots the phase mutations before each plugin. A `fail_open` plugin that returns an error or panics is rolled back before the chain continues, so partial header/body changes and request-scoped values never reach Envoy or later plugins. |
 | **stream context** | `RequestContext.Context()` exposes the gRPC stream context; plugins can pass it to downstream calls and observe cancellation/message timeouts. The plugin bridge exposes it as `plugin.Context.Context()`. |
 | **TLS/mTLS + bounds** | `ServerOptions` supports `BindAddress`, `MetricsBindAddress`, TLS/mTLS (`TLSOptions`), and explicit gRPC `MaxRecvMsgSize`/`MaxSendMsgSize`, so sidecar (loopback) and cross-pod (TLS + NetworkPolicy) layouts share one binary. `TLSOptions.ReloadIntervalSeconds` polls certificate/CA files and swaps them atomically. |
+| **Unix domain socket** | `ServerOptions.UnixSocketPath` switches the gRPC listener to a Unix socket (Envoy `pipe` address) and ignores `BindAddress`/`ExtProcPort`; TLS must be nil and the metrics listener stays TCP. The socket is created with mode `0660`, stale sockets are replaced on startup, and the socket file is removed on shutdown. |
 | **health and metrics** | The HTTP port serves `/metrics`, `/healthz` and `/readyz`; the gRPC health service implements `Watch`, so drain transitions are observable. Stream duration has classic histogram buckets in addition to the native histogram. |
 | **secure default** | `NewDefaultProcessingOptions` sets `AbortOnProcessorFailure=true` (fail-closed); callers that want fail-open must opt in explicitly. |
 | **per-stream lifecycle** | `RequestProcessor` implementations may also implement `StreamLifecycle` (`StreamStart`/`StreamEnd`). The loop always calls `StreamEnd`, including cancellation and panic paths, so processors can pin and release per-generation resources safely. |
@@ -48,6 +49,7 @@ repository; we do not maintain generated code.
 | `headers.go` | `AllHeaders`: case-insensitive, multi-value, order-preserving header accessors |
 | `extproc.go` | `RequestProcessor` interface + `GenericExtProcServer` stream loop (metrics / empty-response fallback / panic guards) |
 | `server.go` | `Serve`: metrics port + gRPC service + three-step graceful drain |
+| `unix.go` | Unix domain socket listener setup, stale-socket handling and cleanup |
 | `options.go` | `ServerOptions` / `ProcessingOptions` |
 | `metrics.go` | The `extproc_*` metric set |
 | `health.go` | gRPC health check with two views: the empty service (liveness) stays SERVING through a drain, `ext-proc` (readiness) follows MarkReady/MarkUnready; `Watch` per view |

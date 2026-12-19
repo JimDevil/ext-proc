@@ -2,7 +2,8 @@
 # through a Service. The listener binds 0.0.0.0, so this profile MUST be
 # protected by TLS/mTLS and a NetworkPolicy before production use.
 #
-# For the same-Pod sidecar layout see manifest/deploy/sidecar/.
+# For the same-Pod sidecar layouts see manifest/deploy/sidecar/ (TCP) and
+# manifest/deploy/uds/ (Unix domain socket).
 apiVersion: v1
 kind: ConfigMap
 metadata:

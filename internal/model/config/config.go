@@ -7,6 +7,7 @@ import (
 	"context"
 	"log/slog"
 	"net"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -136,6 +137,12 @@ type ServerConfig struct {
 	// BindAddress is the gRPC listen address. Use 127.0.0.1 for a same-pod
 	// sidecar and 0.0.0.0 (or a specific pod IP) for a cross-pod deployment.
 	BindAddress string `json:"bindAddress" yaml:"bindAddress"`
+	// UnixSocketPath switches the gRPC listener from TCP to a Unix domain
+	// socket (Envoy connects through an upstream pipe address). When set,
+	// bindAddress/extProcPort are ignored for gRPC; TLS must stay disabled.
+	// The parent directory must already exist and be writable (typically a
+	// Pod-shared emptyDir volume).
+	UnixSocketPath string `json:"unixSocketPath" yaml:"unixSocketPath"`
 	// MetricsBindAddress is the Prometheus listener address. Keep it on
 	// loopback for sidecars; expose it only to the monitoring namespace for
 	// cross-pod deployments.
@@ -278,14 +285,23 @@ func (c Config) Validate() error {
 
 // Validate checks the server section.
 func (s ServerConfig) Validate() error {
-	if err := validatePort("server.extProcPort", s.ExtProcPort); err != nil {
-		return err
-	}
 	if err := validatePort("server.metricsPort", s.MetricsPort); err != nil {
 		return err
 	}
-	if s.BindAddress == s.MetricsBindAddress && s.ExtProcPort == s.MetricsPort {
-		return gerror.New("server.extProcPort and server.metricsPort must differ when bind addresses are the same")
+	if s.UnixSocketPath != "" {
+		if !filepath.IsAbs(s.UnixSocketPath) {
+			return gerror.Newf("server.unixSocketPath %q must be an absolute path", s.UnixSocketPath)
+		}
+		if s.TLS.Enabled {
+			return gerror.New("server.unixSocketPath cannot be combined with server.tls.enabled")
+		}
+	} else {
+		if err := validatePort("server.extProcPort", s.ExtProcPort); err != nil {
+			return err
+		}
+		if s.BindAddress == s.MetricsBindAddress && s.ExtProcPort == s.MetricsPort {
+			return gerror.New("server.extProcPort and server.metricsPort must differ when bind addresses are the same")
+		}
 	}
 	if s.MaxConcurrentStreams == 0 {
 		return gerror.New("server.maxConcurrentStreams must be greater than zero")
@@ -311,7 +327,7 @@ func (s ServerConfig) Validate() error {
 			"server.maxRecvMsgSize (%d) x server.maxConcurrentStreams (%d) exceeds %d bytes of worst-case buffered body memory; lower the limits and align them with the container memory limit",
 			s.MaxRecvMsgSize, s.MaxConcurrentStreams, streamMemoryCeiling)
 	}
-	if !s.TLS.Enabled && !s.AllowInsecure && !isLoopbackBindAddress(s.BindAddress) {
+	if s.UnixSocketPath == "" && !s.TLS.Enabled && !s.AllowInsecure && !isLoopbackBindAddress(s.BindAddress) {
 		return gerror.New("server.tls is disabled on a non-loopback listener; enable TLS or set server.allowInsecure=true to accept an unencrypted ext_proc port explicitly")
 	}
 	switch s.TLS.MinVersion {

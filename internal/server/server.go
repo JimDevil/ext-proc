@@ -20,6 +20,7 @@ import (
 func serverOptionsFromConfig(s config.ServerConfig) *extproc.ServerOptions {
 	opts := extproc.NewDefaultServerOptions()
 	opts.BindAddress = s.BindAddress
+	opts.UnixSocketPath = s.UnixSocketPath
 	opts.MetricsBindAddress = s.MetricsBindAddress
 	opts.ExtProcPort = s.ExtProcPort
 	opts.MetricsHTTPPort = s.MetricsPort
@@ -71,7 +72,7 @@ func Run(ctx context.Context) error {
 
 	// Operational warnings for configs the validator deliberately allows:
 	// explicit allowInsecure and buffer-memory ceilings in the grey zone.
-	if !s.TLS.Enabled && s.AllowInsecure && !extproc.IsLoopbackBind(s.BindAddress) {
+	if s.UnixSocketPath == "" && !s.TLS.Enabled && s.AllowInsecure && !extproc.IsLoopbackBind(s.BindAddress) {
 		snap.Log.Warn("ext_proc gRPC is listening without TLS on a non-loopback address (allowed by server.allowInsecure); request credentials are sent unencrypted — production must enable TLS or restrict the listener",
 			slog.String("addr", net.JoinHostPort(s.BindAddress, strconv.Itoa(s.ExtProcPort))))
 	}
@@ -85,6 +86,7 @@ func Run(ctx context.Context) error {
 
 	snap.Log.Info("starting ext_proc service",
 		slog.String("bindAddress", s.BindAddress),
+		slog.String("unixSocketPath", s.UnixSocketPath),
 		slog.Int("extProcPort", s.ExtProcPort),
 		slog.String("metricsBindAddress", s.MetricsBindAddress),
 		slog.Int("metricsPort", s.MetricsPort),

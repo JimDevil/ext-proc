@@ -79,6 +79,13 @@ func TestValidateRejectsInvalidConfig(t *testing.T) {
 		{"invalid path prefix", func(c *Config) {
 			c.Chain.Plugins = []plugin.PluginConfig{{Name: "p", MatchRules: []plugin.MatchRule{{PathPrefix: "v1"}}}}
 		}},
+		{"relative unix socket path", func(c *Config) {
+			c.Server.UnixSocketPath = "ext-proc.sock"
+		}},
+		{"unix socket with tls", func(c *Config) {
+			c.Server.UnixSocketPath = "/var/run/ext-proc/ext-proc.sock"
+			c.Server.TLS = TLSConfig{Enabled: true, CertFile: "cert.pem", KeyFile: "key.pem", MinVersion: "1.2"}
+		}},
 		{"empty domain", func(c *Config) {
 			c.Chain.Plugins = []plugin.PluginConfig{{Name: "p", MatchRules: []plugin.MatchRule{{Domain: []string{" "}}}}}
 		}},
@@ -114,6 +121,21 @@ func TestValidateAllowInsecure(t *testing.T) {
 	loopback := validConfig()
 	if err := loopback.Validate(); err != nil {
 		t.Fatalf("loopback listener must not require TLS: %v", err)
+	}
+}
+
+func TestValidateAcceptsUnixSocketConfig(t *testing.T) {
+	t.Parallel()
+
+	cfg := validConfig()
+	cfg.Server.BindAddress = "0.0.0.0"
+	cfg.Server.UnixSocketPath = "/var/run/ext-proc/ext-proc.sock"
+	// The TCP gRPC port is ignored for a Unix socket and the non-loopback
+	// plaintext listener error does not apply.
+	cfg.Server.ExtProcPort = 0
+	cfg.Server.AllowInsecure = false
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("unix socket config must validate: %v", err)
 	}
 }
 

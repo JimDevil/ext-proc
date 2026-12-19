@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	yaml "gopkg.in/yaml.v3"
 )
@@ -14,7 +15,13 @@ type ServerOptions struct {
 	// BindAddress / MetricsBindAddress select the listen interfaces. Empty
 	// means all interfaces. A sidecar deployment should use 127.0.0.1; a
 	// cross-pod deployment uses 0.0.0.0 behind a NetworkPolicy/TLS.
-	BindAddress          string      `json:"bind_address" yaml:"bind_address"`
+	BindAddress string `json:"bind_address" yaml:"bind_address"`
+	// UnixSocketPath switches the gRPC listener from TCP to a Unix domain
+	// socket (Envoy connects through an upstream pipe address). When set,
+	// BindAddress and ExtProcPort are ignored for gRPC, TLS must be nil and
+	// the metrics listener stays TCP. The parent directory must already exist
+	// and be writable.
+	UnixSocketPath       string      `json:"unix_socket_path" yaml:"unix_socket_path"`
 	MetricsBindAddress   string      `json:"metrics_bind_address" yaml:"metrics_bind_address"`
 	ExtProcPort          int         `json:"extproc_port" yaml:"extproc_port"`
 	MetricsHTTPPort      int         `json:"metrics_http_port" yaml:"metrics_http_port"`
@@ -111,14 +118,23 @@ func (o *ServerOptions) Validate() error {
 	if o == nil {
 		return fmt.Errorf("server options are nil")
 	}
-	if err := validatePort("extproc port", o.ExtProcPort); err != nil {
-		return err
-	}
 	if err := validatePort("metrics port", o.MetricsHTTPPort); err != nil {
 		return err
 	}
-	if o.BindAddress == o.MetricsBindAddress && o.ExtProcPort == o.MetricsHTTPPort {
-		return fmt.Errorf("extproc and metrics ports must differ when bind addresses are the same")
+	if o.UnixSocketPath != "" {
+		if !filepath.IsAbs(o.UnixSocketPath) {
+			return fmt.Errorf("unix socket path %q must be absolute", o.UnixSocketPath)
+		}
+		if o.TLS != nil {
+			return fmt.Errorf("unix_socket_path and TLS cannot be combined")
+		}
+	} else {
+		if err := validatePort("extproc port", o.ExtProcPort); err != nil {
+			return err
+		}
+		if o.BindAddress == o.MetricsBindAddress && o.ExtProcPort == o.MetricsHTTPPort {
+			return fmt.Errorf("extproc and metrics ports must differ when bind addresses are the same")
+		}
 	}
 	if o.MaxConcurrentStreams == 0 {
 		return fmt.Errorf("max concurrent streams must be greater than zero")

@@ -1,5 +1,6 @@
 # Sidecar profile: ext-proc runs in the same Pod as Envoy and is reached only
 # through loopback. No Service, Ingress or ingress NetworkPolicy is needed.
+# For the Unix-domain-socket sidecar variant see manifest/deploy/uds/.
 app:
   name: ext-proc
   version: v0.1.0

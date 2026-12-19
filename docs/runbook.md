@@ -18,7 +18,11 @@ established.
    (bootstrap failures print a single clear cause and exit).
 3. Check reachability from the gateway side: the ext_proc cluster must be
    `http2_protocol_options: {}` (gRPC); verify the Service selector and
-   NetworkPolicy allow the gateway namespace on port 50051.
+   NetworkPolicy allow the gateway namespace on port 50051. For a Unix-socket
+   sidecar, verify both containers mount the same `emptyDir` at the socket
+   directory, the socket file exists with mode `0660`, and the gateway
+   container has the shared `fsGroup`; a stale socket is replaced on startup,
+   while an active socket or a regular file is never overwritten.
 4. Degradation lever: setting `failure_mode_allow: true` lets traffic bypass
    the plugins during an outage. Decide per environment — for auth plugins
    (apikey-extract with `required: true`) bypassing means serving unauthenticated
@@ -65,6 +69,8 @@ up to `terminationGracePeriodSeconds` → force stop.
 - Liveness probe: `grpc` without a `service` field (always SERVING while the
   process is up — a drain never triggers a restart).
 - Readiness probe: `grpc` with `service: ext-proc` (NOT_SERVING during drain).
+- Unix-socket sidecar: Kubernetes `grpc` probes cannot target a Unix socket;
+  use HTTP `/healthz` and `/readyz` on the metrics listener instead.
 - Set the pod's `terminationGracePeriodSeconds` larger than
   `unreadyPropagationDelaySeconds + server.terminationGracePeriodSeconds`.
 

@@ -15,11 +15,19 @@ server:
   # Deployment profiles:
   #   sidecar (same Pod as Envoy): bindAddress 127.0.0.1,
   #     metricsBindAddress 127.0.0.1, tls.enabled false.
+  #   uds sidecar (same Pod as Envoy over a Unix socket):
+  #     unixSocketPath /var/run/ext-proc/ext-proc.sock, metricsBindAddress
+  #     127.0.0.1, tls.enabled false.
   #   cross-pod Deployment: bindAddress 0.0.0.0, metricsBindAddress 0.0.0.0,
   #     tls.enabled true (and clientCAFile for mTLS), plus a NetworkPolicy
   #     allowing only the gateway to reach these ports.
   bindAddress: 0.0.0.0
   metricsBindAddress: 0.0.0.0
+  # Optional Unix domain socket path for the gRPC listener. When set,
+  # bindAddress/extProcPort are ignored for gRPC, TLS must stay disabled, and
+  # Envoy connects through an upstream pipe address. The parent directory must
+  # exist and be writable (typically a Pod-shared emptyDir). Leave empty for TCP.
+  unixSocketPath: ""
   # ext_proc gRPC listen port (Envoy's grpc_service points here)
   extProcPort: 50051
   # Prometheus metrics/health port (/metrics, /healthz, /readyz,

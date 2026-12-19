@@ -28,7 +28,7 @@ WASM plugins live inside the Envoy process — memory, failures and operations a
 
 **2. Inside ext-proc.** `RequestContext` owns the stream state (request metadata, shared KV, the parsed W3C `traceparent`). `RouteTable` is an immutable generation: for each enabled plugin it resolves the first matching `matchRule` (or the global config), then `Chain` runs the plugin instances in `order`. The chain enforces the per-plugin `failurePolicy`, snapshots/rolls back mutations on `fail_open`, recovers panics at the plugin boundary, and reports `plugin`/`phase` metrics. Plugins are immutable; `Close` is idempotent.
 
-**3. Generation and operations.** Config reload builds and validates a complete next generation before an atomic swap. In-flight streams pin their generation; the retired one is closed after its last stream, so plugin-owned connections/caches are released without disturbing live traffic. A failed reload keeps the previous generation. The same binary supports a loopback sidecar or a cross-pod Deployment with TLS/mTLS + NetworkPolicy; `/metrics`, `/healthz` and `/readyz` cover observability and draining.
+**3. Generation and operations.** Config reload builds and validates a complete next generation before an atomic swap. In-flight streams pin their generation; the retired one is closed after its last stream, so plugin-owned connections/caches are released without disturbing live traffic. A failed reload keeps the previous generation. The same binary supports a loopback sidecar, a Unix-domain-socket sidecar, or a cross-pod Deployment with TLS/mTLS + NetworkPolicy; `/metrics`, `/healthz` and `/readyz` cover observability and draining.
 
 One stream per request · one goroutine per stream · an `ImmediateResponse` short-circuits the chain · two-layer fail-open / fail-closed.
 
@@ -189,20 +189,21 @@ See [`test/e2e/README.md`](test/e2e/README.md) for details and thresholds.
 
 ## Deployment profiles
 
-The same binary supports both layouts; only the listen address and security
-boundary differ.
+The same binary supports three layouts; only the listener, security boundary
+and discovery differ.
 
-| | Same-Pod sidecar | Cross-Pod Deployment |
-|---|---|---|
-| `server.bindAddress` | `127.0.0.1` | `0.0.0.0` (behind NetworkPolicy) |
-| Envoy cluster | `127.0.0.1:50051` (h2c) | `ext-proc.<ns>.svc:50051` |
-| TLS | Not needed on loopback | Enable `server.tls`; add `clientCAFile` for mTLS |
-| Scaling | With the gateway Pod | Independent replicas + PDB/HPA |
-| Example | `manifest/deploy/sidecar/` | `manifest/deploy/deployment.yaml` |
+| | Same-Pod sidecar (TCP) | Same-Pod sidecar (Unix socket) | Cross-Pod Deployment |
+|---|---|---|---|
+| `server.bindAddress` | `127.0.0.1` | ignored; set `server.unixSocketPath` | `0.0.0.0` (behind NetworkPolicy) |
+| Envoy cluster | `127.0.0.1:50051` (h2c) | `address.pipe.path: /var/run/ext-proc/ext-proc.sock` | `ext-proc.<ns>.svc:50051` |
+| TLS | Not needed on loopback | Must be disabled (Pod-local socket) | Enable `server.tls`; add `clientCAFile` for mTLS |
+| Scaling | With the gateway Pod | With the gateway Pod | Independent replicas + PDB/HPA |
+| Example | `manifest/deploy/sidecar/` | `manifest/deploy/uds/` | `manifest/deploy/deployment.yaml` |
 
 ```yaml
 server:
-  bindAddress: 127.0.0.1          # sidecar profile
+  bindAddress: 127.0.0.1          # TCP sidecar profile
+  # unixSocketPath: /var/run/ext-proc/ext-proc.sock  # Unix-socket sidecar: bindAddress/extProcPort ignored, TLS disabled
   metricsBindAddress: 127.0.0.1
   maxRecvMsgSize: 16777216        # align with Envoy's buffered body limit
   maxSendMsgSize: 16777216
@@ -212,8 +213,11 @@ server:
 ```
 
 For cross-pod, enable TLS/mTLS, mount the certificate Secret, and apply a
-NetworkPolicy that only admits the gateway and monitoring namespaces. Details
-and both manifests live in [`manifest/deploy/`](manifest/deploy/).
+NetworkPolicy that only admits the gateway and monitoring namespaces. For the
+Unix-socket sidecar, both containers mount one `emptyDir` at
+`/var/run/ext-proc` and Envoy connects with `address.pipe.path`; no gRPC TCP
+port or TLS listener is exposed (the metrics/health HTTP listener stays TCP).
+Details and all manifests live in [`manifest/deploy/`](manifest/deploy/).
 
 ## Write your own plugin
 
@@ -278,7 +282,7 @@ Measured end to end on a single-node k8s with a Higress 2.2.4 gateway and a stre
 
 - **Failure policy**: `fail_closed` returns a gRPC error; Envoy still makes the final call via `failure_mode_allow`. If a request must be rejected regardless of Envoy's policy (for example authentication), use `CancelRequest` to send an immediate local reply, as `apikey-extract` does in required mode.
 - **Hot reload**: only the `chain` section is hot-reloadable. A new generation is fully built and validated before it is published; a failed rebuild keeps the previous chain and config. Changes to `app`, `logger` or `server` require a restart. The retired generation is closed after its last in-flight stream, so plugins may own connections/caches as long as `Close` releases them idempotently. Caveat: gcfg watches the file inode; Kubernetes ConfigMap updates via symlink rename may not fire a watch event — verify with the `config reloaded` log line and fall back to `SIGHUP` (forces a re-read) or a pod restart. See [`docs/runbook.md`](docs/runbook.md).
-- **Plaintext listeners**: a non-loopback `bindAddress` with TLS disabled fails startup unless `server.allowInsecure: true` accepts it explicitly (a warning is logged either way). Sidecar profiles on `127.0.0.1` are unaffected.
+- **Plaintext listeners**: a non-loopback TCP `bindAddress` with TLS disabled fails startup unless `server.allowInsecure: true` accepts it explicitly (a warning is logged either way). Loopback sidecar profiles and Unix-socket listeners (`server.unixSocketPath`) are unaffected; TLS must be disabled with a Unix socket.
 - **Envoy-protected headers**: `:method`, `:authority`, `host` and `x-envoy-*` cannot be rewritten; the SDK rejects those mutations early with a clear error.
 - **Content-Length**: the SDK leaves it to Envoy when a plugin mutates the body. `ReplaceBody` replaces the body bytes only; plugins should not write `content-length` themselves.
 - **Large bodies**: `server.maxRecvMsgSize` / `maxSendMsgSize` must be at least as large as the bodies Envoy buffers. Under `BUFFERED` a single message carries the whole body; under `STREAMED` the sample plugins detect partial chunks and skip them instead of rewriting an incomplete document.

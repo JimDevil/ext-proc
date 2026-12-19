@@ -275,7 +275,7 @@
     <div class="card"><div class="ico">🔥</div><h3 data-i18n="feat.c3t">配置热更新</h3><p data-i18n="feat.c3d">GoFrame gcfg watch 配置文件，filter chain 原子重建；在途请求继续走旧链，旧 generation 在最后一个流结束后 Close，全程零重启。</p></div>
     <div class="card"><div class="ico">🛡️</div><h3 data-i18n="feat.c4t">双层容错</h3><p data-i18n="feat.c4d">链级 fail_open / fail_closed 与 Envoy failure_mode_allow 对齐，且每个插件可单独覆盖（plugins[].failurePolicy）：同一条链里鉴权插件 fail-closed、路由辅助插件 fail-open。fail_open 会回滚该插件写入的 mutation 与请求态；必须无条件拒绝时使用 ImmediateResponse。</p></div>
     <div class="card"><div class="ico">📈</div><h3 data-i18n="feat.c5t">可观测性</h3><p data-i18n="feat.c5d">Prometheus 指标（流数、阶段错误、带经典 bucket 的耗时直方图、按 plugin/phase 的插件延迟与失败数）+ gRPC/HTTP 健康检查 + 只记录元数据的 slog 日志；原始 header/body 永不落日志。</p></div>
-    <div class="card"><div class="ico">⚙️</div><h3 data-i18n="feat.c6t">生产工程</h3><p data-i18n="feat.c6d">三步曲优雅退出（摘流 → 传播延迟 → 有界排空）；显式 gRPC 消息大小上限、可选 TLS/mTLS、sidecar 与跨 Pod 两种部署形态。</p></div>
+    <div class="card"><div class="ico">⚙️</div><h3 data-i18n="feat.c6t">生产工程</h3><p data-i18n="feat.c6d">三步曲优雅退出（摘流 → 传播延迟 → 有界排空）；显式 gRPC 消息大小上限、可选 TLS/mTLS、sidecar（TCP / Unix socket）与跨 Pod 部署形态。</p></div>
     <div class="card"><div class="ico">🎯</div><h3 data-i18n="feat.c7t">路由级 matchRules</h3><p data-i18n="feat.c7d">每插件独立持有 matchRules：domain 通配 + path 前缀，首中即停；规则配置深合并覆盖全局，也可按路由关闭单个插件。</p></div>
   </div>
 </section>
@@ -435,7 +435,7 @@ const I18N = {
     "feat.c3t":"配置热更新","feat.c3d":"GoFrame gcfg watch 配置文件，filter chain 原子重建；在途请求继续走旧链，旧 generation 在最后一个流结束后 Close，全程零重启。",
     "feat.c4t":"双层容错","feat.c4d":"链级 fail_open / fail_closed 与 Envoy failure_mode_allow 对齐，且每个插件可单独覆盖（plugins[].failurePolicy）：同一条链里鉴权插件 fail-closed、路由辅助插件 fail-open。fail_open 会回滚该插件写入的 mutation 与请求态；必须无条件拒绝时使用 ImmediateResponse。",
     "feat.c5t":"可观测性","feat.c5d":"Prometheus 指标（流数、阶段错误、带经典 bucket 的耗时直方图、按 plugin/phase 的插件延迟与失败数）+ gRPC/HTTP 健康检查 + 只记录元数据的 slog 日志；原始 header/body 永不落日志。",
-    "feat.c6t":"生产工程","feat.c6d":"三步曲优雅退出（摘流 → 传播延迟 → 有界排空）；显式 gRPC 消息大小上限、可选 TLS/mTLS、sidecar 与跨 Pod 两种部署形态。",
+    "feat.c6t":"生产工程","feat.c6d":"三步曲优雅退出（摘流 → 传播延迟 → 有界排空）；显式 gRPC 消息大小上限、可选 TLS/mTLS、sidecar（TCP / Unix socket）与跨 Pod 部署形态。",
     "feat.c7t":"路由级 matchRules","feat.c7d":"每插件独立持有 matchRules：domain 通配 + path 前缀，首中即停；规则配置深合并覆盖全局，也可按路由关闭单个插件。",
     "pl.title":"示例插件","pl.desc":"两个从 Higress 生产场景迁移而来的 LLM 网关插件，语义与原 WASM 实现对齐，配置驱动、可单独开关。",
     "pl.m1tag":"迁移自 higress model-router",
@@ -496,7 +496,7 @@ const I18N = {
     "feat.c3t":"Hot reload","feat.c3d":"GoFrame gcfg watches the config file and rebuilds the chain atomically; in-flight requests keep the old chain, and the retired generation is closed after its last stream. Zero restarts.",
     "feat.c4t":"Two-layer failure policy","feat.c4d":"Chain-level fail-open / fail-closed mirrors Envoy's failure_mode_allow, and each plugin can override it (plugins[].failurePolicy): auth plugins fail-closed while routing helpers fail-open, in the same chain. fail_open rolls back the failed plugin's mutations and request state; use an immediate response when rejection must be unconditional.",
     "feat.c5t":"Observability","feat.c5d":"Prometheus metrics (streams, phase errors, duration histograms with classic buckets, and per-plugin plugin/phase latency + failures) + gRPC/HTTP health checks + metadata-only slog logging; raw headers and bodies are never logged.",
-    "feat.c6t":"Production engineering","feat.c6d":"Three-step graceful drain (unready → propagation delay → bounded stop); explicit gRPC message limits, optional TLS/mTLS, and both sidecar and cross-pod deployment profiles.",
+    "feat.c6t":"Production engineering","feat.c6d":"Three-step graceful drain (unready → propagation delay → bounded stop); explicit gRPC message limits, optional TLS/mTLS, and same-Pod sidecar (TCP or Unix socket) or cross-pod deployment profiles.",
     "feat.c7t":"Route-scoped matchRules","feat.c7d":"Each plugin owns its matchRules — domain wildcards + path prefixes, first match wins; per-route config deep-merges over the global, or disables the plugin for those routes.",
     "pl.title":"Sample plugins","pl.desc":"Two LLM-gateway plugins migrated from real Higress production scenarios — semantics aligned with the original WASM implementations, config-driven and individually switchable.",
     "pl.m1tag":"migrated from higress model-router",

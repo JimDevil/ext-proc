@@ -28,7 +28,7 @@ WASM 插件与 Envoy 同进程共生——内存、故障、运维全部耦合�
 
 **② ext-proc 内部。** `RequestContext` 持有流状态（请求元数据、跨插件 KV、解析后的 W3C `traceparent`）。`RouteTable` 是不可变 generation：每个启用插件解析首条命中的 `matchRule`（或回退全局配置），`Chain` 再按 `order` 执行插件实例。filter chain 负责插件级 `failurePolicy`、`fail_open` 时的 mutation/请求态回滚、插件边界 panic 恢复，以及 `plugin`/`phase` 指标。插件实例不可变，`Close` 必须幂等。
 
-**③ Generation 与运维。** 配置热更新先完整构建并校验下一代，再原子发布。在途流 pin 住自己的 generation；旧 generation 在最后一个流结束后 `Close`，插件持有的连接/缓存可以安全释放且不影响在线流量。构建失败保留上一代。同一个二进制既支持 loopback sidecar，也支持带 TLS/mTLS + NetworkPolicy 的跨 Pod Deployment；`/metrics`、`/healthz`、`/readyz` 覆盖观测与摘流。
+**③ Generation 与运维。** 配置热更新先完整构建并校验下一代，再原子发布。在途流 pin 住自己的 generation；旧 generation 在最后一个流结束后 `Close`，插件持有的连接/缓存可以安全释放且不影响在线流量。构建失败保留上一代。同一个二进制既支持 loopback sidecar、Unix domain socket sidecar，也支持带 TLS/mTLS + NetworkPolicy 的跨 Pod Deployment；`/metrics`、`/healthz`、`/readyz` 覆盖观测与摘流。
 
 每请求一条流 · 一流一个 goroutine · `ImmediateResponse` 短路即终止 · fail-open / fail-closed 双层容错。
 
@@ -180,19 +180,20 @@ make loadtest     # 对运行中的栈做 k6 压测（需 k6）
 
 ## 部署形态
 
-同一个二进制同时支持两种部署方式，区别在监听地址和安全边界：
+同一个二进制同时支持三种部署方式，区别在监听方式、安全边界和服务发现方式：
 
-| | 同 Pod sidecar | 跨 Pod Deployment |
-|---|---|---|
-| `server.bindAddress` | `127.0.0.1` | `0.0.0.0`（配合 NetworkPolicy） |
-| Envoy cluster | `127.0.0.1:50051`（h2c） | `ext-proc.<ns>.svc:50051` |
-| TLS | 回环无需 TLS；在网关终止 | 开启 `server.tls`；mTLS 配置 `clientCAFile` |
-| 扩缩容 | 跟随网关 Pod | 独立副本 + PDB/HPA |
-| 示例 | `manifest/deploy/sidecar/` | `manifest/deploy/deployment.yaml` |
+| | 同 Pod sidecar（TCP） | 同 Pod sidecar（Unix socket） | 跨 Pod Deployment |
+|---|---|---|---|
+| `server.bindAddress` | `127.0.0.1` | 忽略；配置 `server.unixSocketPath` | `0.0.0.0`（配合 NetworkPolicy） |
+| Envoy cluster | `127.0.0.1:50051`（h2c） | `address.pipe.path: /var/run/ext-proc/ext-proc.sock` | `ext-proc.<ns>.svc:50051` |
+| TLS | 回环无需 TLS；在网关终止 | 必须关闭（Pod 本地 socket） | 开启 `server.tls`；mTLS 配置 `clientCAFile` |
+| 扩缩容 | 跟随网关 Pod | 跟随网关 Pod | 独立副本 + PDB/HPA |
+| 示例 | `manifest/deploy/sidecar/` | `manifest/deploy/uds/` | `manifest/deploy/deployment.yaml` |
 
 ```yaml
 server:
-  bindAddress: 127.0.0.1          # sidecar 形态
+  bindAddress: 127.0.0.1          # TCP sidecar 形态
+  # unixSocketPath: /var/run/ext-proc/ext-proc.sock  # Unix socket sidecar：忽略 bindAddress/extProcPort，TLS 必须关闭
   metricsBindAddress: 127.0.0.1
   maxRecvMsgSize: 16777216        # 与 Envoy buffer 上限对齐
   maxSendMsgSize: 16777216
@@ -201,7 +202,7 @@ server:
     # reloadIntervalSeconds: 30   # 轮询证书/CA 文件实现轮换
 ```
 
-跨 Pod 部署必须开启 TLS/mTLS、挂载证书 Secret，并用 NetworkPolicy 只允许网关和监控命名空间访问。两种形态的完整清单见 [`manifest/deploy/`](manifest/deploy/)。
+跨 Pod 部署必须开启 TLS/mTLS、挂载证书 Secret，并用 NetworkPolicy 只允许网关和监控命名空间访问。Unix socket sidecar 需要两个容器共享同一个挂载到 `/var/run/ext-proc` 的 `emptyDir`，Envoy 使用 `address.pipe.path` 连接；不暴露 gRPC TCP 端口，也无法启用 TLS 监听（metrics/health HTTP 仍为 TCP）。三种形态的完整清单见 [`manifest/deploy/`](manifest/deploy/)。
 
 ## 写一个自己的插件
 
@@ -266,7 +267,7 @@ chain:
 
 - **失败策略**：`fail_closed` 返回 gRPC 错误，最终是否放行仍由 Envoy 的 `failure_mode_allow` 决定。必须无条件拒绝的请求（例如鉴权）应使用 `CancelRequest` 发本地响应，`apikey-extract` 的 required 模式就是这么做的。
 - **热更新**：只有 `chain` 段可热更新。新配置会先完整构建并校验，成功后才原子发布；构建失败保留旧链和旧配置。`app` / `logger` / `server` 变更需要重启进程。旧 generation 在最后一个在途流结束后关闭，因此插件可以持有连接/缓存，只要 `Close` 幂等释放。注意：GoFrame gcfg 监听的是文件 inode，**k8s ConfigMap 以符号链接重命名方式更新时可能不触发 watch**——用 `config reloaded` 日志确认生效，未生效时发 `SIGHUP` 强制重读（运维兜底）或重启 Pod，详见 [`docs/runbook.md`](docs/runbook.md)。
-- **明文监听**：`bindAddress` 非 loopback 且 TLS 关闭时启动直接失败，除非显式声明 `server.allowInsecure: true`（声明后启动仍会告警）。`127.0.0.1` 的 sidecar 形态不受影响。
+- **明文监听**：TCP 监听下 `bindAddress` 非 loopback 且 TLS 关闭时启动直接失败，除非显式声明 `server.allowInsecure: true`（声明后启动仍会告警）。`127.0.0.1` 的 sidecar 形态和 Unix socket 监听（`server.unixSocketPath`）不受影响；Unix socket 必须关闭 TLS。
 - **Envoy 受保护头**：`:method`、`:authority`、`host`、`x-envoy-*` 不可改写；SDK 会在写入前直接返回明确错误。
 - **Content-Length**：插件改写 body 时由 Envoy 重新计算，SDK 不再写入；插件不应自己设置 `content-length`。
 - **大 body**：`server.maxRecvMsgSize` / `maxSendMsgSize` 必须不小于 Envoy buffer 的 body 上限。`BUFFERED` 下一条消息就是完整 body；`STREAMED` 下样例插件会识别分块并跳过，避免改写不完整的 JSON。

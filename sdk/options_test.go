@@ -50,6 +50,33 @@ func TestServerOptionsValidate(t *testing.T) {
 	}
 }
 
+func TestUnixSocketServerOptionsValidate(t *testing.T) {
+	t.Parallel()
+
+	socketPath := filepath.Join(t.TempDir(), "ext-proc.sock")
+
+	valid := NewDefaultServerOptions()
+	valid.UnixSocketPath = socketPath
+	// ExtProcPort is ignored for gRPC once a Unix socket is configured.
+	valid.ExtProcPort = 0
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("unix socket options must be valid: %v", err)
+	}
+
+	relative := NewDefaultServerOptions()
+	relative.UnixSocketPath = "ext-proc.sock"
+	if err := relative.Validate(); err == nil {
+		t.Fatal("relative unix socket path must be rejected")
+	}
+
+	withTLS := NewDefaultServerOptions()
+	withTLS.UnixSocketPath = socketPath
+	withTLS.TLS = &TLSOptions{CertFile: "cert.pem", KeyFile: "key.pem"}
+	if err := withTLS.Validate(); err == nil {
+		t.Fatal("unix socket path with TLS must be rejected")
+	}
+}
+
 func TestIsLoopbackBind(t *testing.T) {
 	t.Parallel()
 

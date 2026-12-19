@@ -1,0 +1,66 @@
+# Example strategic-merge patch that adds ext-proc as a Unix-domain-socket
+# sidecar to an existing gateway Deployment. Apply with kustomize or:
+#   kubectl -n <gateway-ns> patch deployment <gateway> --patch-file deployment-patch.yaml
+#
+# The gateway's Envoy container must mount the same `ext-proc-uds` emptyDir at
+# `/var/run/ext-proc` and point its ext_proc cluster at the socket:
+#   address:
+#     pipe:
+#       path: /var/run/ext-proc/ext-proc.sock
+# The ConfigMap must contain uds/config.yaml as `ext-proc-uds-config`.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: replace-with-gateway-deployment
+spec:
+  template:
+    spec:
+      # fsGroup gives the gateway container a supplemental group matching the
+      # socket mode (0660) created by the ext-proc container.
+      securityContext:
+        fsGroup: 65532
+      containers:
+        - name: ext-proc
+          image: ghcr.io/JimDevil/ext-proc:v0.1.0
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: ext-proc-metrics
+              containerPort: 19090
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 19090
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 19090
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          volumeMounts:
+            - name: ext-proc-config
+              mountPath: /app/manifest/config
+              readOnly: true
+            - name: ext-proc-uds
+              mountPath: /var/run/ext-proc
+      volumes:
+        - name: ext-proc-config
+          configMap:
+            name: ext-proc-uds-config
+        - name: ext-proc-uds
+          emptyDir: {}

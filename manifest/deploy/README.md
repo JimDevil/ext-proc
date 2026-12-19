@@ -1,18 +1,18 @@
 # Deployment modes
 
-ext-proc supports both layouts; the difference is the listen address, the
-security boundary and how Envoy discovers it.
+ext-proc supports three layouts; the difference is the listener, the security
+boundary and how Envoy discovers it.
 
-| | Same-Pod sidecar | Cross-Pod Deployment |
-|---|---|---|
-| Manifests | `sidecar/deployment-patch.yaml` + `sidecar/config.yaml` | `deployment.yaml` |
-| `server.bindAddress` | `127.0.0.1` | `0.0.0.0` |
-| `server.metricsBindAddress` | `127.0.0.1` | `0.0.0.0` (scraped by monitoring) |
-| Envoy cluster | `127.0.0.1:50051` (h2c) | `ext-proc.<ns>.svc:50051` |
-| TLS | Not needed on loopback; terminate at the gateway | Enable `server.tls`; use `clientCAFile` for mTLS |
-| NetworkPolicy | Not needed for ingress | Required: only the gateway and monitoring namespaces |
-| Scaling | Scales with the gateway Pod | Independent replicas + PDB/HPA |
-| Failure domain | Coupled to the gateway Pod | Independent; recommended for production |
+| | Same-Pod sidecar (TCP) | Same-Pod sidecar (Unix socket) | Cross-Pod Deployment |
+|---|---|---|---|
+| Manifests | `sidecar/deployment-patch.yaml` + `sidecar/config.yaml` | `uds/deployment-patch.yaml` + `uds/config.yaml` | `deployment.yaml` |
+| `server.bindAddress` | `127.0.0.1` | ignored; set `server.unixSocketPath` | `0.0.0.0` |
+| `server.metricsBindAddress` | `127.0.0.1` | `0.0.0.0` (Pod IP probes; no Service) | `0.0.0.0` (scraped by monitoring) |
+| Envoy cluster | `127.0.0.1:50051` (h2c) | `address.pipe.path: /var/run/ext-proc/ext-proc.sock` | `ext-proc.<ns>.svc:50051` |
+| TLS | Not needed on loopback; terminate at the gateway | Must be disabled (Pod-local socket) | Enable `server.tls`; use `clientCAFile` for mTLS |
+| NetworkPolicy | Not needed for ingress | Not needed (Pod-local socket) | Required: only the gateway and monitoring namespaces |
+| Scaling | Scales with the gateway Pod | Scales with the gateway Pod | Independent replicas + PDB/HPA |
+| Failure domain | Coupled to the gateway Pod | Coupled to the gateway Pod | Independent; recommended for production |
 
 ## Sidecar
 
@@ -26,6 +26,50 @@ The sidecar still exposes gRPC health on loopback, so the Pod's readiness can
 include the gateway and ext-proc probes. `/metrics`, `/healthz` and `/readyz`
 are on `127.0.0.1:19090`; scrape them through the Pod annotation or a sidecar
 scraper.
+
+## Unix-socket sidecar
+
+A same-Pod sidecar can listen on a Unix domain socket instead of a TCP port.
+This avoids exposing a gRPC port and needs no TLS; Envoy and ext-proc share a
+writable `emptyDir` mounted at `/var/run/ext-proc`.
+
+1. Create a ConfigMap from `uds/config.yaml` named `ext-proc-uds-config`.
+2. Apply `uds/deployment-patch.yaml` to the gateway Deployment (or use it as a
+   kustomize patch). The patch sets Pod `fsGroup: 65532` and mounts the shared
+   `ext-proc-uds` emptyDir into the ext-proc container. Mount the same volume
+   into the gateway's Envoy container at `/var/run/ext-proc`.
+3. Point the Envoy ext_proc cluster at the socket with `pipe` and
+   `http2_protocol_options` (h2c):
+
+```yaml
+- applyTo: CLUSTER
+  match:
+    context: GATEWAY
+  patch:
+    operation: ADD
+    value:
+      name: ext-proc-cluster
+      connect_timeout: 2s
+      type: STATIC
+      http2_protocol_options: {}
+      load_assignment:
+        cluster_name: ext-proc-cluster
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    pipe:
+                      path: /var/run/ext-proc/ext-proc.sock
+```
+
+The server creates the socket with mode `0660`, removes a stale socket left by
+a crashed process at startup (an active socket or a regular file is never
+replaced), and removes its own socket on shutdown. `server.tls.enabled` must
+stay `false` with `server.unixSocketPath`; validation rejects the combination.
+The metrics/health HTTP listener remains TCP (`metricsBindAddress` in
+`uds/config.yaml` is `0.0.0.0` so kubelet HTTP probes can reach it on the Pod
+IP; there is no Service in front of it). Kubernetes `grpc` probes cannot target
+a Unix socket, so the UDS patch uses HTTP `/healthz` and `/readyz` probes.
 
 ## Cross-Pod
 
@@ -61,6 +105,10 @@ variable defaulting to `ext-proc`.
 - **Readiness**: `grpc` on 50051 with `service: ext-proc` — NOT_SERVING from
   the moment SIGTERM starts draining. HTTP `/readyz` on the metrics port
   mirrors it.
+- **Unix-socket sidecar**: Kubernetes `grpc` probes cannot target a Unix
+  socket; use HTTP `/healthz` and `/readyz` on the metrics listener as in
+  `uds/deployment-patch.yaml`. The in-container gRPC health service still
+  implements both views for clients that dial the socket.
 - Set the Pod `terminationGracePeriodSeconds` above
   `unreadyPropagationDelaySeconds + server.terminationGracePeriodSeconds`.
 

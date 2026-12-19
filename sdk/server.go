@@ -140,13 +140,28 @@ func ServeWithMetrics(serverOptions *ServerOptions, processor RequestProcessor, 
 	}
 
 	// Assemble and register the ext_proc gRPC service.
-	grpcAddr := net.JoinHostPort(serverOptions.BindAddress, strconv.Itoa(serverOptions.ExtProcPort))
-	lis, err := net.Listen("tcp", grpcAddr)
-	if err != nil {
-		logger.Error("Failed to listen", slog.String("addr", grpcAddr), slog.String("error", err.Error()))
-		return err
+	var (
+		lis      net.Listener
+		grpcAddr string
+	)
+	if serverOptions.UnixSocketPath != "" {
+		unixLis, cleanupSocket, listenErr := listenUnixSocket(serverOptions.UnixSocketPath)
+		if listenErr != nil {
+			logger.Error("Failed to listen on unix socket", slog.String("path", serverOptions.UnixSocketPath), slog.String("error", listenErr.Error()))
+			return listenErr
+		}
+		defer cleanupSocket()
+		lis = unixLis
+		grpcAddr = "unix://" + serverOptions.UnixSocketPath
+	} else {
+		grpcAddr = net.JoinHostPort(serverOptions.BindAddress, strconv.Itoa(serverOptions.ExtProcPort))
+		lis, err = net.Listen("tcp", grpcAddr)
+		if err != nil {
+			logger.Error("Failed to listen", slog.String("addr", grpcAddr), slog.String("error", err.Error()))
+			return err
+		}
 	}
-	if tlsConfig == nil && !IsLoopbackBind(serverOptions.BindAddress) {
+	if tlsConfig == nil && serverOptions.UnixSocketPath == "" && !IsLoopbackBind(serverOptions.BindAddress) {
 		logger.Warn("ext_proc gRPC is listening without TLS on a non-loopback address; use TLS for cross-pod deployments",
 			slog.String("addr", grpcAddr))
 	}

@@ -21,6 +21,6 @@ docker compose -f test/e2e/docker-compose.yaml down -v
 test on a Docker-capable runner. The k6 thresholds are intentionally strict
 for a local echo upstream; adjust `p(95)`/`p(99)` after measuring your gateway.
 
-The stack uses plaintext gRPC on the compose network; both the cross-pod and
-sidecar production profiles are documented in
+The stack uses plaintext gRPC on the compose network; the cross-pod, TCP
+sidecar and Unix-socket sidecar production profiles are documented in
 [`manifest/deploy/`](../../manifest/deploy/).

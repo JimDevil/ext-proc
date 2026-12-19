@@ -50,6 +50,28 @@ func TestServerOptionsFromConfig(t *testing.T) {
 	}
 }
 
+func TestServerOptionsFromConfigUnixSocket(t *testing.T) {
+	t.Parallel()
+
+	cfg := config.ServerConfig{
+		UnixSocketPath:                 "/var/run/ext-proc/ext-proc.sock",
+		MetricsBindAddress:             "127.0.0.1",
+		MetricsPort:                    19090,
+		MaxConcurrentStreams:           10,
+		MaxRecvMsgSize:                 1 << 20,
+		MaxSendMsgSize:                 1 << 20,
+		UnreadyPropagationDelaySeconds: 1,
+		TerminationGracePeriodSeconds:  5,
+	}
+	opts := serverOptionsFromConfig(cfg)
+	if opts.UnixSocketPath != cfg.UnixSocketPath {
+		t.Fatalf("unix socket mapping mismatch: %q", opts.UnixSocketPath)
+	}
+	if err := opts.Validate(); err != nil {
+		t.Fatalf("mapped unix socket options must validate: %v", err)
+	}
+}
+
 func TestRunRequiresProcessor(t *testing.T) {
 	t.Parallel()
 
