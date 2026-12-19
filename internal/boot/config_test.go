@@ -14,6 +14,7 @@ import (
 
 	_ "github.com/JimDevil/ext-proc/internal/plugins/apikey-extract"
 	_ "github.com/JimDevil/ext-proc/internal/plugins/model-router"
+	_ "github.com/JimDevil/ext-proc/internal/plugins/plugin-a"
 )
 
 // TestInitConfigLoadsSampleConfig is the guard against config typos: the
@@ -45,8 +46,8 @@ func TestInitConfigLoadsSampleConfig(t *testing.T) {
 	if snap.Cfg.Server.MaxRecvMsgSize != 16<<20 {
 		t.Fatalf("maxRecvMsgSize mismatch: %d", snap.Cfg.Server.MaxRecvMsgSize)
 	}
-	if len(snap.Cfg.Chain.Plugins) != 2 {
-		t.Fatalf("expected two sample plugins, got %d", len(snap.Cfg.Chain.Plugins))
+	if len(snap.Cfg.Chain.Plugins) != 3 {
+		t.Fatalf("expected three sample plugins, got %d", len(snap.Cfg.Chain.Plugins))
 	}
 	for i, pc := range snap.Cfg.Chain.Plugins {
 		if !pc.IsEnabled() {
@@ -59,10 +60,10 @@ func TestInitConfigLoadsSampleConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildRouteTable failed: %v", err)
 	}
-	if got := table.Names(); len(got) != 2 || got[0] != "model-router" || got[1] != "apikey-extract" {
+	if got := table.Names(); len(got) != 3 || got[0] != "model-router" || got[1] != "apikey-extract" || got[2] != "plugin-a" {
 		t.Fatalf("unexpected chain composition: %v", got)
 	}
-	if got := table.Compose("api.example.com", "/v1/chat/completions", "").Names(); len(got) != 2 {
+	if got := table.Compose("api.example.com", "/v1/chat/completions", "").Names(); len(got) != 3 {
 		t.Fatalf("unexpected composed chain: %v", got)
 	}
 }

@@ -177,3 +177,10 @@ chain:
         # matchRules:
         #   - pathPrefix: /internal/
         #     disable: true
+
+    # Demo plugin: logs the configured word in every ext_proc phase.
+    - name: plugin-a
+      enabled: true
+      order: 30
+      config:
+        word: hello

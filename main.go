@@ -20,6 +20,7 @@ import (
 	// new plugin.
 	_ "github.com/JimDevil/ext-proc/internal/plugins/apikey-extract"
 	_ "github.com/JimDevil/ext-proc/internal/plugins/model-router"
+	_ "github.com/JimDevil/ext-proc/internal/plugins/plugin-a"
 )
 
 // Build metadata, injected with -ldflags at release time.
