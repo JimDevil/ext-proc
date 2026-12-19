@@ -36,6 +36,30 @@ func TestSetAttributesExtractsRouteName(t *testing.T) {
 		t.Fatal("nil attribute must be skipped")
 	}
 
+	// Envoy's actual wire shape groups request attributes under the filter
+	// namespace, with attribute names as fields of the nested Struct.
+	nested, err := structpb.NewStruct(map[string]any{
+		"xds.route_name": "llm-d-demo/llm-d-sim",
+		"request.path":   "/v1/models",
+		"nonstring":      42,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grouped := NewRequestContext()
+	grouped.setAttributes(map[string]*structpb.Struct{
+		"envoy.filters.http.ext_proc": nested,
+	})
+	if grouped.RouteName != "llm-d-demo/llm-d-sim" {
+		t.Fatalf("grouped route name mismatch: %q", grouped.RouteName)
+	}
+	if grouped.Attributes["request.path"] != "/v1/models" {
+		t.Fatalf("grouped attribute flatten mismatch: %v", grouped.Attributes)
+	}
+	if _, ok := grouped.Attributes["nonstring"]; ok {
+		t.Fatal("non-string grouped attribute must be skipped")
+	}
+
 	// No attributes at all: the identity stays empty (rules on the ingress
 	// dimension then never match).
 	empty := NewRequestContext()

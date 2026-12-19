@@ -42,38 +42,45 @@ func (p *PluginA) Init(cfg *gfjson.Json, logger *slog.Logger) error {
 	return nil
 }
 
+// log writes one phase log line with the configured word and route identity.
+func (p *PluginA) log(ctx plugin.Context, msg string) {
+	p.logger.Info(msg,
+		slog.String("word", p.config.Word),
+		slog.String("route", ctx.RequestInfo().RouteName))
+}
+
 // OnRequestHeaders implements plugin.Plugin.
-func (p *PluginA) OnRequestHeaders(_ plugin.Context, _ extproc.AllHeaders) error {
-	p.logger.Info("plugin-a handler request header", slog.String("word", p.config.Word))
+func (p *PluginA) OnRequestHeaders(ctx plugin.Context, _ extproc.AllHeaders) error {
+	p.log(ctx, "plugin-a handler request header")
 	return nil
 }
 
 // OnRequestBody implements plugin.Plugin.
-func (p *PluginA) OnRequestBody(_ plugin.Context, _ []byte) error {
-	p.logger.Info("plugin-a handler request body", slog.String("word", p.config.Word))
+func (p *PluginA) OnRequestBody(ctx plugin.Context, _ []byte) error {
+	p.log(ctx, "plugin-a handler request body")
 	return nil
 }
 
 // OnRequestTrailers implements plugin.Plugin.
-func (p *PluginA) OnRequestTrailers(_ plugin.Context, _ extproc.AllHeaders) error {
-	p.logger.Info("plugin-a handler request trailers", slog.String("word", p.config.Word))
+func (p *PluginA) OnRequestTrailers(ctx plugin.Context, _ extproc.AllHeaders) error {
+	p.log(ctx, "plugin-a handler request trailers")
 	return nil
 }
 
 // OnResponseHeaders implements plugin.Plugin.
-func (p *PluginA) OnResponseHeaders(_ plugin.Context, _ extproc.AllHeaders) error {
-	p.logger.Info("plugin-a handler response header", slog.String("word", p.config.Word))
+func (p *PluginA) OnResponseHeaders(ctx plugin.Context, _ extproc.AllHeaders) error {
+	p.log(ctx, "plugin-a handler response header")
 	return nil
 }
 
 // OnResponseBody implements plugin.Plugin.
-func (p *PluginA) OnResponseBody(_ plugin.Context, _ []byte) error {
-	p.logger.Info("plugin-a handler response body", slog.String("word", p.config.Word))
+func (p *PluginA) OnResponseBody(ctx plugin.Context, _ []byte) error {
+	p.log(ctx, "plugin-a handler response body")
 	return nil
 }
 
 // OnResponseTrailers implements plugin.Plugin.
-func (p *PluginA) OnResponseTrailers(_ plugin.Context, _ extproc.AllHeaders) error {
-	p.logger.Info("plugin-a handler response trailers", slog.String("word", p.config.Word))
+func (p *PluginA) OnResponseTrailers(ctx plugin.Context, _ extproc.AllHeaders) error {
+	p.log(ctx, "plugin-a handler response trailers")
 	return nil
 }

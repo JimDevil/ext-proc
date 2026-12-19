@@ -144,8 +144,8 @@ chain:
         #   - domain: ["*.internal.corp"]
         #     disable: true
 
-  # API key extraction: extracts an API key from multiple sources and
-  # injects it into a target header
+    # API key extraction: extracts an API key from multiple sources and
+    # injects it into a target header
     - name: apikey-extract
       enabled: true
       order: 20
@@ -179,8 +179,24 @@ chain:
         #     disable: true
 
     # Demo plugin: logs the configured word in every ext_proc phase.
+    # Bound to the llm-d-sim ingress only; other routes disable it.
     - name: plugin-a
       enabled: true
       order: 30
+      config:
+        word: hello
+      matchRules:
+        - ingress:
+            - llm-d-demo/llm-d-sim
+          config:
+            word: llm-d-sim
+        - domain:
+            - "*"
+          disable: true
+
+    # Demo plugin: logs the configured word in every ext_proc phase.
+    - name: plugin-b
+      enabled: true
+      order: 40
       config:
         word: hello

@@ -240,42 +240,36 @@ func (s *GenericExtProcServer) notifyError(rc *RequestContext, phase int, err er
 	s.processor.ErrorHandler(rc, phase, err)
 }
 
-// setAttributes flattens the attributes Envoy attached to the request (each
-// value is a Struct; scalar attributes are wrapped as {"value": ...}) into the
+// setAttributes flattens the attributes Envoy attached to the request into the
 // request context and derives the route identity used for route-level plugin
-// binding. Non-string or non-scalar attributes are skipped.
+// binding. Envoy groups request_attributes under the filter name
+// (e.g. {"envoy.filters.http.ext_proc": {"xds.route_name": "ns/ingress"}});
+// older/synthetic producers may instead send flat entries wrapped as
+// {"value": "..."}. Non-string or non-scalar attributes are skipped.
 func (rc *RequestContext) setAttributes(attrs map[string]*structpb.Struct) {
 	if len(attrs) == 0 {
 		return
 	}
 	rc.Attributes = make(map[string]string, len(attrs))
-	for name, st := range attrs {
-		if v, ok := flattenAttribute(st); ok {
-			rc.Attributes[name] = v
+	for key, st := range attrs {
+		if st == nil {
+			continue
 		}
-	}
-	rc.RouteName = rc.Attributes[routeNameAttribute]
-}
-
-func flattenAttribute(st *structpb.Struct) (string, bool) {
-	if st == nil {
-		return "", false
-	}
-	if v, ok := st.Fields["value"]; ok {
-		if s := v.GetStringValue(); s != "" {
-			return s, true
-		}
-		return "", false
-	}
-	// Defensive fallback for producers that send an unwrapped single field.
-	if len(st.Fields) == 1 {
-		for _, v := range st.Fields {
+		if v, ok := st.Fields["value"]; ok {
 			if s := v.GetStringValue(); s != "" {
-				return s, true
+				rc.Attributes[key] = s
+			}
+			continue
+		}
+		// Envoy's actual wire shape: the map key is the filter namespace and
+		// the Struct fields are the requested attribute name/value pairs.
+		for name, v := range st.Fields {
+			if s := v.GetStringValue(); s != "" {
+				rc.Attributes[name] = s
 			}
 		}
 	}
-	return "", false
+	rc.RouteName = rc.Attributes[routeNameAttribute]
 }
 
 // logPhase emits metadata-only debug logging for a phase. Raw headers and
